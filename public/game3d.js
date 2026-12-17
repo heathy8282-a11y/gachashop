@@ -21,6 +21,9 @@ const PIVOT_Y = RAIL_Y - 0.16; // 줄이 매달린 지점
 // 흔들림(진자) 설정
 const G = 9.8, SWAY_GAIN = 0.6, SWAY_DAMP = 1.2, SWAY_MAX = 0.4, CLAW_MASS_OFFSET = 0.6;
 const CAM_DIST = 9.6, CAM_Y = 3.1;
+const YAW_MAX = (100 * Math.PI) / 180; // 좌우로 돌 수 있는 최대 각도
+const CAM_Y_MIN = 1.6, CAM_Y_MAX = 6.5;
+const DRAG_YAW = 0.008, DRAG_Y = 0.02; // 드래그 1px당 회전/높이 변화
 const LOOK = new THREE.Vector3(0, 2.15, 0);
 
 const wx = (fx) => (fx - 0.5) * SIZE;
@@ -174,7 +177,7 @@ function signTexture() {
 }
 
 // ───────── 게임 ─────────
-export function createGame(container) {
+export function createGame(container, { onView } = {}) {
   let renderer;
   try {
     renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -302,7 +305,22 @@ export function createGame(container) {
   let held = null;
   let locked = false;
   const input = { sx: 0, sy: 0 };
-  let camMode = 0, camAngle = 0;
+  // 카메라: 지금 값이 목표 값을 부드럽게 따라감
+  let yaw = 0, targetYaw = 0, camY = CAM_Y, targetCamY = CAM_Y;
+  let lastSide = false;
+  const isSide = () => Math.abs(targetYaw) > Math.PI / 4;
+  function viewChanged() {
+    const side = isSide();
+    if (side !== lastSide) {
+      lastSide = side;
+      onView?.(side);
+    }
+  }
+  function resetView() {
+    targetYaw = 0;
+    targetCamY = CAM_Y;
+    viewChanged();
+  }
   // 흔들림 상태: 각도(x, z)와 각속도(vx, vz), 직전 프레임 받침 위치/속도
   const swing = { x: 0, z: 0, vx: 0, vz: 0 };
   const prev = { x: null, z: null, vx: 0, vz: 0 };
@@ -330,14 +348,19 @@ export function createGame(container) {
 
     // 이동: 화면 기준 방향 → 기계 좌표 (옆 시점이면 축이 바뀜)
     if (!locked && (input.sx || input.sy)) {
-      const [dx, dz] = camMode === 0 ? [input.sx, -input.sy] : [-input.sy, -input.sx];
+      // 지금 보는 각도 기준: ▶는 항상 화면 오른쪽, ▲는 화면 안쪽
+      const c = Math.cos(yaw), s = Math.sin(yaw);
+      const dx = input.sx * c - input.sy * s;
+      const dz = -input.sx * s - input.sy * c;
       claw.x = THREE.MathUtils.clamp(claw.x + dx * MOVE_SPEED * dt, LIMIT.min, LIMIT.max);
       claw.z = THREE.MathUtils.clamp(claw.z + dz * MOVE_SPEED * dt, LIMIT.min, LIMIT.max);
     }
 
     // 카메라
-    camAngle += (camMode * (Math.PI / 2) - camAngle) * Math.min(1, dt * 5);
-    camera.position.set(Math.sin(camAngle) * CAM_DIST, CAM_Y, Math.cos(camAngle) * CAM_DIST);
+    const follow = Math.min(1, dt * 8);
+    yaw += (targetYaw - yaw) * follow;
+    camY += (targetCamY - camY) * follow;
+    camera.position.set(Math.sin(yaw) * CAM_DIST, camY, Math.cos(yaw) * CAM_DIST);
     camera.lookAt(LOOK);
 
     // 집게: 받침(carriage)에 줄로 매달린 진자
@@ -403,6 +426,36 @@ export function createGame(container) {
   }
   requestAnimationFrame(frame);
 
+  // 화면 끌어서 돌려보기 (터치/마우스), 두 번 탭하면 정면
+  const el = renderer.domElement;
+  let drag = null, lastTap = 0;
+  el.addEventListener('pointerdown', (e) => {
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: 0 };
+    el.setPointerCapture(e.pointerId);
+  });
+  el.addEventListener('pointermove', (e) => {
+    if (!drag || drag.id !== e.pointerId) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    drag.x = e.clientX;
+    drag.y = e.clientY;
+    drag.moved += Math.abs(dx) + Math.abs(dy);
+    targetYaw = THREE.MathUtils.clamp(targetYaw - dx * DRAG_YAW, -YAW_MAX, YAW_MAX);
+    targetCamY = THREE.MathUtils.clamp(targetCamY + dy * DRAG_Y, CAM_Y_MIN, CAM_Y_MAX);
+    viewChanged();
+  });
+  const endDrag = (e) => {
+    if (!drag || drag.id !== e.pointerId) return;
+    if (drag.moved < 8) {
+      const now = performance.now();
+      if (now - lastTap < 320) resetView();
+      lastTap = now;
+    }
+    drag = null;
+  };
+  el.addEventListener('pointerup', endDrag);
+  el.addEventListener('pointercancel', endDrag);
+  el.style.cursor = 'grab';
+
   const moveTo = (x, z, ms) => Promise.all([tween(claw, 'x', x, ms), tween(claw, 'z', z, ms)]);
 
   return {
@@ -431,9 +484,12 @@ export function createGame(container) {
     },
     clawPos: () => ({ x: claw.x, z: claw.z }),
     holding: () => Boolean(held),
+    /** 정면 ↔ 옆 전환. 옆 시점이 되면 true */
     toggleCamera() {
-      camMode ^= 1;
-      return camMode;
+      targetYaw = isSide() ? 0 : Math.PI / 2;
+      targetCamY = CAM_Y;
+      viewChanged();
+      return isSide();
     },
     lower: () => tween(claw, 'y', GRAB_Y, LOWER_MS),
     raise() {

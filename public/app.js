@@ -249,7 +249,10 @@ $('#packages').addEventListener('click', async (e) => {
 });
 
 // ───────── 인형뽑기 게임 (3D) ─────────
-const g3 = createGame($('#stage'));
+const updateCamLabel = (side) => {
+  $('#cam').textContent = side ? '📷 앞에서 보기' : '📷 옆에서 보기';
+};
+const g3 = createGame($('#stage'), { onView: updateCamLabel });
 const game = { busy: false };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -341,8 +344,7 @@ document.querySelectorAll('[data-dir]').forEach((btn) => {
 $('#drop').onclick = drop;
 function toggleCamera() {
   if (!g3) return;
-  const side = g3.toggleCamera();
-  $('#cam').textContent = side ? '📷 앞에서 보기' : '📷 옆에서 보기';
+  updateCamLabel(g3.toggleCamera());
 }
 $('#cam').onclick = toggleCamera;
 
