@@ -1,0 +1,447 @@
+// 3D 인형뽑기 기계 (Three.js). 판정은 서버가 하고, 이 파일은 화면과 연출만 담당합니다.
+import * as THREE from 'three';
+
+// 서버 lib/util.js 의 SLOTS 와 같아야 해요 (x: 왼→오, z: 뒤→앞, 0~1)
+export const SLOTS = [0.2, 0.45, 0.7].flatMap((z) => [0.4, 0.62, 0.84].map((x) => ({ x, z })));
+
+const SIZE = 3.6; // 기계 안쪽 가로/세로 (월드 단위)
+const TOP_Y = 3.7; // 집게 대기 높이
+const GRAB_Y = 1.12; // 집게가 내려가는 높이
+const HOLD_OFFSET = 1.05; // 집게에 매달린 인형의 아래쪽 위치
+const RAIL_Y = 4.15;
+const CHUTE = { x: 0.1, z: 0.85 };
+const LIMIT = { min: 0.06, max: 0.94 };
+const SPEED = 0.45; // 초당 이동 비율
+const CAM_DIST = 9.6, CAM_Y = 3.1;
+const LOOK = new THREE.Vector3(0, 2.15, 0);
+
+const wx = (fx) => (fx - 0.5) * SIZE;
+const wz = (fz) => (fz - 0.5) * SIZE;
+
+const ease = (k) => (k < 0.5 ? 2 * k * k : 1 - (-2 * k + 2) ** 2 / 2);
+function tween(obj, key, to, ms) {
+  return new Promise((done) => {
+    const from = obj[key], t0 = performance.now();
+    const step = (t) => {
+      const k = Math.min(1, (t - t0) / ms);
+      obj[key] = from + (to - from) * ease(k);
+      k < 1 ? requestAnimationFrame(step) : done();
+    };
+    requestAnimationFrame(step);
+  });
+}
+
+const mat = (color, opts = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.6, ...opts });
+function mesh(geo, material, x = 0, y = 0, z = 0) {
+  const m = new THREE.Mesh(geo, material);
+  m.position.set(x, y, z);
+  return m;
+}
+
+// ───────── 인형 만들기 ─────────
+function darker(hex, f = 0.7) {
+  return new THREE.Color(hex).multiplyScalar(f);
+}
+
+function makePlush(prize) {
+  const g = new THREE.Group();
+  const kind = prize.id;
+  const fur = mat(kind === 'panda' ? '#f4f4f4' : prize.color, { roughness: 0.95 });
+  const black = mat('#1b1b22', { roughness: 0.4 });
+  const white = mat('#ffffff', { roughness: 0.9 });
+  const pink = mat('#ff9ec4', { roughness: 0.9 });
+  const sphere = (r) => new THREE.SphereGeometry(r, 24, 16);
+
+  // 몸통, 팔, 발
+  const body = mesh(sphere(0.27), fur, 0, 0.27, 0);
+  body.scale.set(1, 0.95, 0.9);
+  g.add(body);
+  for (const s of [-1, 1]) {
+    g.add(mesh(sphere(0.085), kind === 'panda' ? black : fur, s * 0.25, 0.3, 0.06));
+    g.add(mesh(sphere(0.09), kind === 'panda' ? black : fur, s * 0.13, 0.07, 0.16));
+  }
+  // 머리
+  const head = new THREE.Group();
+  head.position.set(0, 0.64, 0.02);
+  g.add(head);
+  head.add(mesh(sphere(0.23), fur));
+
+  // 얼굴
+  const eyeY = kind === 'frog' ? 0.02 : 0.03;
+  for (const s of [-1, 1]) {
+    if (kind === 'panda') {
+      const patch = mesh(sphere(0.065), black, s * 0.085, 0.03, 0.18);
+      patch.scale.set(1, 1.25, 0.5);
+      head.add(patch);
+      head.add(mesh(sphere(0.022), white, s * 0.085, 0.04, 0.215));
+    } else {
+      head.add(mesh(sphere(0.03), black, s * 0.085, eyeY, 0.2));
+    }
+    const cheek = mesh(sphere(0.04), pink, s * 0.14, -0.05, 0.17);
+    cheek.scale.set(1, 0.6, 0.4);
+    head.add(cheek);
+  }
+  if (kind === 'penguin') {
+    const beak = mesh(new THREE.ConeGeometry(0.045, 0.1, 12), mat('#ffa53b'), 0, -0.03, 0.24);
+    beak.rotation.x = Math.PI / 2;
+    head.add(beak);
+    const belly = mesh(sphere(0.2), white, 0, 0.26, 0.1);
+    belly.scale.set(0.9, 1, 0.7);
+    g.add(belly);
+  } else if (kind === 'fox') {
+    const muzzle = mesh(sphere(0.09), white, 0, -0.06, 0.17);
+    muzzle.scale.set(1.1, 0.8, 0.9);
+    head.add(muzzle);
+    head.add(mesh(sphere(0.025), black, 0, -0.04, 0.26));
+  } else if (kind !== 'frog') {
+    head.add(mesh(sphere(0.026), black, 0, -0.03, 0.22));
+  }
+
+  // 귀
+  for (const s of [-1, 1]) {
+    switch (kind) {
+      case 'bunny': {
+        const ear = mesh(new THREE.CapsuleGeometry(0.055, 0.26, 6, 12), fur, s * 0.09, 0.3, -0.02);
+        ear.rotation.z = -s * 0.15;
+        head.add(ear);
+        const inner = mesh(new THREE.CapsuleGeometry(0.03, 0.2, 6, 12), pink, s * 0.09, 0.3, 0.025);
+        inner.rotation.z = -s * 0.15;
+        head.add(inner);
+        break;
+      }
+      case 'cat':
+      case 'fox': {
+        const r = kind === 'fox' ? 0.09 : 0.075;
+        const ear = mesh(new THREE.ConeGeometry(r, r * 2, 4), fur, s * 0.13, 0.2, 0);
+        ear.rotation.z = -s * 0.35;
+        head.add(ear);
+        break;
+      }
+      case 'pup': {
+        const ear = mesh(sphere(0.08), mat(darker(prize.color, 0.75), { roughness: 0.95 }), s * 0.21, 0.02, 0);
+        ear.scale.set(0.55, 1.3, 0.6);
+        ear.rotation.z = s * 0.3;
+        head.add(ear);
+        break;
+      }
+      case 'penguin':
+        break;
+      case 'frog': {
+        head.add(mesh(sphere(0.085), fur, s * 0.11, 0.18, 0.06));
+        head.add(mesh(sphere(0.05), white, s * 0.11, 0.2, 0.12));
+        head.add(mesh(sphere(0.028), black, s * 0.11, 0.2, 0.165));
+        break;
+      }
+      default: // bear, panda, 그 외
+        head.add(mesh(sphere(0.075), kind === 'panda' ? black : fur, s * 0.16, 0.17, -0.02));
+        if (kind !== 'panda') head.add(mesh(sphere(0.04), pink, s * 0.16, 0.17, 0.03));
+    }
+  }
+
+  g.traverse((o) => {
+    if (o.isMesh) o.castShadow = true;
+  });
+  g.userData.id = prize.id;
+  return g;
+}
+
+// ───────── 간판 ─────────
+function signTexture() {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 112;
+  const x = c.getContext('2d');
+  x.fillStyle = '#2a1d4a';
+  x.fillRect(0, 0, 512, 112);
+  x.font = 'bold 64px "Apple SD Gothic Neo", "Malgun Gothic", sans-serif';
+  x.textAlign = 'center';
+  x.textBaseline = 'middle';
+  x.shadowColor = '#ff6fae';
+  x.shadowBlur = 24;
+  x.fillStyle = '#ffd1e6';
+  x.fillText('🕹️ 뽑기상점', 256, 60);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+// ───────── 게임 ─────────
+export function createGame(container) {
+  let renderer;
+  try {
+    renderer = new THREE.WebGLRenderer({ antialias: true });
+  } catch {
+    container.innerHTML = '<div class="nogl">이 기기에서는 3D 화면을 지원하지 않아요 😢</div>';
+    return null;
+  }
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color('#1b1530');
+  const camera = new THREE.PerspectiveCamera(40, 3 / 4, 0.1, 50);
+
+  // 조명
+  scene.add(new THREE.HemisphereLight('#fff0ff', '#3a2a66', 1.6));
+  const spot = new THREE.SpotLight('#ffffff', 90, 20, 0.75, 0.5, 1.6);
+  spot.position.set(0.5, 7.5, 2.5);
+  spot.castShadow = true;
+  spot.shadow.mapSize.set(1024, 1024);
+  spot.shadow.bias = -0.0005;
+  scene.add(spot, spot.target);
+  const pinkL = new THREE.PointLight('#ff6fae', 10, 9);
+  pinkL.position.set(-1.6, 3.6, 1.6);
+  const mintL = new THREE.PointLight('#5ce1c6', 10, 9);
+  mintL.position.set(1.6, 3.6, -1.6);
+  scene.add(pinkL, mintL);
+
+  // 기계 몸체
+  const H = SIZE / 2;
+  scene.add(mesh(new THREE.BoxGeometry(SIZE + 0.36, 1.1, SIZE + 0.36), mat('#3b2a6b'), 0, -0.55, 0));
+  const floor = mesh(new THREE.PlaneGeometry(SIZE, SIZE), mat('#f6dcff', { roughness: 0.95 }), 0, 0, 0);
+  floor.rotation.x = -Math.PI / 2;
+  floor.receiveShadow = true;
+  scene.add(floor);
+  const back = mesh(new THREE.PlaneGeometry(SIZE, 4.6), mat('#4a3a86'), 0, 2.3, -H);
+  back.receiveShadow = true;
+  scene.add(back);
+  // 뒷벽 물방울 무늬
+  const dotMat = mat('#6c58b8');
+  for (let i = 0; i < 24; i++) {
+    const d = mesh(new THREE.CircleGeometry(0.08, 16), dotMat, -1.5 + (i % 6) * 0.6 + ((Math.floor(i / 6) % 2) * 0.3), 0.6 + Math.floor(i / 6) * 0.9, -H + 0.01);
+    scene.add(d);
+  }
+
+  // 배출구 (앞쪽 왼쪽)
+  const cw = 0.2 * SIZE, cd = 0.3 * SIZE;
+  const hole = mesh(new THREE.PlaneGeometry(cw, cd), mat('#0b0716', { roughness: 1 }), wx(CHUTE.x), 0.006, wz(CHUTE.z));
+  hole.rotation.x = -Math.PI / 2;
+  scene.add(hole);
+  const acrylic = new THREE.MeshPhysicalMaterial({ color: '#9ff5e3', transparent: true, opacity: 0.35, roughness: 0.1 });
+  scene.add(mesh(new THREE.BoxGeometry(cw, 0.5, 0.03), acrylic, wx(CHUTE.x), 0.25, wz(0.7)));
+  scene.add(mesh(new THREE.BoxGeometry(0.03, 0.5, cd), acrylic, wx(0.2), 0.25, wz(CHUTE.z)));
+
+  // 기둥 (네온)
+  const neon = [mat('#ff6fae', { emissive: '#ff6fae', emissiveIntensity: 0.7 }), mat('#5ce1c6', { emissive: '#5ce1c6', emissiveIntensity: 0.7 })];
+  [[-1, 1], [1, 1], [-1, -1], [1, -1]].forEach(([sx, sz], i) => {
+    scene.add(mesh(new THREE.BoxGeometry(0.16, 6.1, 0.16), neon[i % 2], sx * (H + 0.08), 1.95, sz * (H + 0.08)));
+  });
+  // 윗부분 + 간판
+  scene.add(mesh(new THREE.BoxGeometry(SIZE + 0.4, 0.8, SIZE + 0.4), mat('#2a1d4a'), 0, 4.6, 0));
+  scene.add(mesh(new THREE.PlaneGeometry(3.2, 0.7), new THREE.MeshBasicMaterial({ map: signTexture() }), 0, 4.62, H + 0.21));
+  const bulbs = [];
+  for (let i = 0; i < 11; i++) {
+    const b = mesh(new THREE.SphereGeometry(0.05, 10, 8), mat('#ffd45c', { emissive: '#ffd45c', emissiveIntensity: 1 }), -1.75 + i * 0.35, 4.24, H + 0.22);
+    bulbs.push(b);
+    scene.add(b);
+  }
+  // 유리
+  const glass = new THREE.MeshPhysicalMaterial({
+    color: '#cdeeff', transparent: true, opacity: 0.07, roughness: 0.05, side: THREE.DoubleSide, depthWrite: false,
+  });
+  const front = mesh(new THREE.PlaneGeometry(SIZE, 4.2), glass, 0, 2.1, H);
+  const left = mesh(new THREE.PlaneGeometry(SIZE, 4.2), glass, -H, 2.1, 0);
+  left.rotation.y = Math.PI / 2;
+  const right = left.clone();
+  right.position.x = H;
+  scene.add(front, left, right);
+
+  // 레일과 집게
+  const metal = mat('#e9e4ff', { metalness: 0.7, roughness: 0.3 });
+  const rail = mat('#8f80c9', { metalness: 0.5, roughness: 0.4 });
+  for (const s of [-1, 1]) scene.add(mesh(new THREE.BoxGeometry(SIZE, 0.08, 0.08), rail, 0, RAIL_Y, s * (H - 0.05)));
+  const gantry = mesh(new THREE.BoxGeometry(0.1, 0.1, SIZE), rail, 0, RAIL_Y, 0);
+  const carriage = mesh(new THREE.BoxGeometry(0.3, 0.16, 0.3), metal, 0, RAIL_Y - 0.08, 0);
+  const rope = mesh(new THREE.CylinderGeometry(0.015, 0.015, 1, 8), mat('#cfc6ee'));
+  scene.add(gantry, carriage, rope);
+
+  const clawG = new THREE.Group();
+  clawG.add(mesh(new THREE.CylinderGeometry(0.14, 0.17, 0.18, 20), metal));
+  const hinges = [];
+  for (let k = 0; k < 3; k++) {
+    const pivot = new THREE.Group();
+    pivot.rotation.y = (k * Math.PI * 2) / 3;
+    const hinge = new THREE.Group();
+    hinge.position.set(0, -0.07, 0.11);
+    const upper = mesh(new THREE.BoxGeometry(0.05, 0.42, 0.05), metal, 0, -0.21, 0);
+    const tip = mesh(new THREE.BoxGeometry(0.05, 0.2, 0.05), metal, 0, -0.47, -0.05);
+    tip.rotation.x = 0.8;
+    hinge.add(upper, tip);
+    pivot.add(hinge);
+    clawG.add(pivot);
+    hinges.push(hinge);
+  }
+  clawG.traverse((o) => {
+    if (o.isMesh) o.castShadow = true;
+  });
+  scene.add(clawG);
+
+  const ring = mesh(
+    new THREE.RingGeometry(0.2, 0.27, 40),
+    new THREE.MeshBasicMaterial({ color: '#5ce1c6', transparent: true, opacity: 0.75, depthWrite: false }),
+    0, 0.012, 0
+  );
+  ring.rotation.x = -Math.PI / 2;
+  scene.add(ring);
+
+  // 상태
+  const claw = { x: 0.5, z: 0.5, y: TOP_Y, open: 1 };
+  const slotMeshes = [];
+  const particles = [];
+  let held = null;
+  let locked = false;
+  const input = { sx: 0, sy: 0 };
+  let camMode = 0, camAngle = 0;
+
+  function resize() {
+    const w = container.clientWidth || 360;
+    const h = Math.round((w * 4) / 3);
+    renderer.setSize(w, h);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+  }
+  new ResizeObserver(resize).observe(container);
+  resize();
+
+  let last = performance.now();
+  function frame(t) {
+    const dt = Math.min(0.05, (t - last) / 1000);
+    last = t;
+
+    // 이동: 화면 기준 방향 → 기계 좌표 (옆 시점이면 축이 바뀜)
+    if (!locked && (input.sx || input.sy)) {
+      const [dx, dz] = camMode === 0 ? [input.sx, -input.sy] : [-input.sy, -input.sx];
+      claw.x = THREE.MathUtils.clamp(claw.x + dx * SPEED * dt, LIMIT.min, LIMIT.max);
+      claw.z = THREE.MathUtils.clamp(claw.z + dz * SPEED * dt, LIMIT.min, LIMIT.max);
+    }
+
+    // 카메라
+    camAngle += (camMode * (Math.PI / 2) - camAngle) * Math.min(1, dt * 5);
+    camera.position.set(Math.sin(camAngle) * CAM_DIST, CAM_Y, Math.cos(camAngle) * CAM_DIST);
+    camera.lookAt(LOOK);
+
+    // 집게
+    const cx = wx(claw.x), cz = wz(claw.z);
+    clawG.position.set(cx, claw.y, cz);
+    for (const h of hinges) h.rotation.x = -(0.12 + claw.open * 0.5);
+    gantry.position.x = cx;
+    carriage.position.set(cx, RAIL_Y - 0.08, cz);
+    const top = RAIL_Y - 0.16, bottom = claw.y + 0.09;
+    rope.scale.y = Math.max(0.01, top - bottom);
+    rope.position.set(cx, (top + bottom) / 2, cz);
+    if (held) held.position.set(cx, claw.y - HOLD_OFFSET, cz);
+    ring.visible = !locked;
+    ring.position.set(cx, 0.012, cz);
+
+    // 조명 깜빡임
+    bulbs.forEach((b, i) => {
+      b.material.emissiveIntensity = Math.floor(t / 280 + i) % 3 === 0 ? 1.6 : 0.25;
+    });
+
+    // 반짝이
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.v.y -= 9 * dt;
+      p.m.position.addScaledVector(p.v, dt);
+      p.life -= dt;
+      if (p.life <= 0) {
+        scene.remove(p.m);
+        particles.splice(i, 1);
+      }
+    }
+
+    renderer.render(scene, camera);
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  const moveTo = (x, z, ms) => Promise.all([tween(claw, 'x', x, ms), tween(claw, 'z', z, ms)]);
+
+  return {
+    /** 서버가 준 layout(슬롯별 인형 또는 null)으로 기계 안 인형을 맞춤 */
+    setLayout(layout = []) {
+      SLOTS.forEach((s, i) => {
+        const want = layout[i];
+        const cur = slotMeshes[i];
+        if (cur && want && cur.userData.id === want.id) return;
+        if (cur) scene.remove(cur);
+        slotMeshes[i] = null;
+        if (!want) return;
+        const m = makePlush(want);
+        m.position.set(wx(s.x), 0, wz(s.z));
+        m.rotation.y = (((i * 37) % 7) - 3) * 0.12;
+        scene.add(m);
+        slotMeshes[i] = m;
+      });
+    },
+    setInput(sx, sy) {
+      input.sx = sx;
+      input.sy = sy;
+    },
+    lock(v) {
+      locked = v;
+    },
+    clawPos: () => ({ x: claw.x, z: claw.z }),
+    holding: () => Boolean(held),
+    toggleCamera() {
+      camMode ^= 1;
+      return camMode;
+    },
+    lower: () => tween(claw, 'y', GRAB_Y, 1100),
+    raise: () => tween(claw, 'y', TOP_Y, 1000),
+    close: () => tween(claw, 'open', 0, 350),
+    open: () => tween(claw, 'open', 1, 250),
+    /** 슬롯의 인형을 집게에 매달기 */
+    take(i) {
+      const m = slotMeshes[i];
+      if (!m) return false;
+      slotMeshes[i] = null;
+      held = m;
+      return true;
+    },
+    /** 집게에서 미끄러져 원래 자리로 */
+    async slip(i) {
+      const m = held;
+      if (!m) return;
+      held = null;
+      await tween(m.position, 'y', 0, 450);
+      const s = SLOTS[i];
+      if (s && !slotMeshes[i]) {
+        await Promise.all([tween(m.position, 'x', wx(s.x), 250), tween(m.position, 'z', wz(s.z), 250)]);
+        slotMeshes[i] = m;
+      } else {
+        scene.remove(m);
+      }
+    },
+    toChute() {
+      const d = Math.hypot(claw.x - CHUTE.x, claw.z - CHUTE.z);
+      return moveTo(CHUTE.x, CHUTE.z, d * 1600 + 200);
+    },
+    /** 매달린 인형을 배출구로 떨어뜨리기 */
+    async dropHeld() {
+      const m = held;
+      if (!m) return;
+      held = null;
+      await tween(m.position, 'y', -1.4, 600);
+      scene.remove(m);
+    },
+    home: () => moveTo(0.5, 0.5, 600),
+    burst() {
+      const colors = ['#ff6fae', '#5ce1c6', '#ffd45c', '#ffffff'];
+      const geo = new THREE.SphereGeometry(0.035, 6, 4);
+      for (let i = 0; i < 70; i++) {
+        const c = colors[i % 4];
+        const m = mesh(geo, new THREE.MeshBasicMaterial({ color: c }), wx(CHUTE.x), 0.6, wz(CHUTE.z));
+        scene.add(m);
+        particles.push({
+          m,
+          v: new THREE.Vector3((Math.random() - 0.3) * 3, 3 + Math.random() * 3.5, (Math.random() - 0.5) * 3),
+          life: 1.4,
+        });
+      }
+    },
+  };
+}

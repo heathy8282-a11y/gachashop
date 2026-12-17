@@ -1,11 +1,12 @@
-import { json, err, getUser, readJson, now, activePrizes, getLayout, saveLayout, describeLayout, pickPrize, SLOT_X, GRAB_RADIUS } from '../../lib/util.js';
+import { json, err, getUser, readJson, now, activePrizes, getLayout, saveLayout, describeLayout, pickPrize, SLOTS, GRAB_RADIUS } from '../../lib/util.js';
 
-// POST /api/play { x }  — 서버가 결과를 결정
+// POST /api/play { x, z }  — 서버가 결과를 결정
 export async function onRequestPost({ request, env }) {
   const user = await getUser(request, env);
   if (!user) return err('로그인이 필요해요', 401);
-  const { x } = await readJson(request);
-  if (typeof x !== 'number' || !(x >= 0 && x <= 1)) return err('잘못된 위치예요');
+  const { x, z } = await readJson(request);
+  const inRange = (v) => typeof v === 'number' && v >= 0 && v <= 1;
+  if (!inRange(x) || !inRange(z)) return err('잘못된 위치예요');
 
   const paid = await env.DB.prepare('UPDATE users SET credits = credits - 1 WHERE id = ? AND credits > 0').bind(user.id).run();
   if (!paid.meta.changes) return err('코인이 부족해요', 402);
@@ -15,8 +16,8 @@ export async function onRequestPost({ request, env }) {
 
   // 가장 가까운 인형 찾기
   let slot = null, dist = Infinity;
-  SLOT_X.forEach((sx, i) => {
-    const d = Math.abs(sx - x);
+  SLOTS.forEach((s, i) => {
+    const d = Math.hypot(s.x - x, s.z - z);
     if (layout[i] && d < dist) { dist = d; slot = i; }
   });
   if (dist > GRAB_RADIUS) slot = null;

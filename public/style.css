@@ -52,11 +52,20 @@ main { max-width: 440px; margin: 0 auto; padding: 8px 16px; }
   background: linear-gradient(160deg, var(--pink), #9b6dff 55%, var(--mint));
   box-shadow: 0 20px 50px rgba(0,0,0,.45), 0 0 30px rgba(255, 111, 174, .25);
 }
-#stage { display: block; width: 100%; height: auto; border-radius: 16px; background: #120e22; touch-action: none; }
+#stage { width: 100%; aspect-ratio: 3 / 4; border-radius: 16px; overflow: hidden; background: #1b1530; touch-action: none; }
+#stage canvas { display: block; }
+.nogl { height: 100%; display: grid; place-items: center; color: var(--muted); padding: 20px; text-align: center; }
 
-.controls { display: grid; grid-template-columns: 72px 1fr 72px; gap: 12px; margin-top: 16px; }
+.controls { display: grid; grid-template-columns: 186px 1fr; gap: 14px; margin-top: 16px; align-items: center; }
+.dpad { display: grid; grid-template-columns: repeat(3, 58px); grid-template-rows: repeat(3, 52px); gap: 6px; }
+.dpad .up { grid-area: 1 / 2; }
+.dpad .left { grid-area: 2 / 1; }
+.dpad .right { grid-area: 2 / 3; }
+.dpad .down { grid-area: 3 / 2; }
+.actions { display: grid; gap: 10px; }
+.actions .drop { height: 112px; }
 .ctl {
-  border: 0; border-radius: 18px; background: var(--panel2); font-size: 24px; height: 72px;
+  border: 0; border-radius: 14px; background: var(--panel2); font-size: 20px;
   box-shadow: 0 5px 0 #1a1430; user-select: none; -webkit-user-select: none; touch-action: none;
 }
 .ctl:active, .ctl.held { transform: translateY(3px); box-shadow: 0 2px 0 #1a1430; }
