@@ -72,6 +72,13 @@ CREATE TABLE IF NOT EXISTS shipments (
   created_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS free_claims (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT NOT NULL,
+  claimed_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_free_user ON free_claims(user_id, claimed_at);
+
 INSERT OR IGNORE INTO prizes (id, name, emoji, color, win_rate, stock) VALUES
   ('bear',    '꿀곰이',     '🐻', '#e0a96d', 0.10, 30),
   ('bunny',   '솜토끼',     '🐰', '#f7c6d9', 0.10, 30),

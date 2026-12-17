@@ -68,6 +68,8 @@ function render() {
   $('#credits').textContent = me.credits;
   $('#code').textContent = me.code;
   $('#ads-left').textContent = me.adsLeft;
+  $('#free-left').textContent = me.freeLeft;
+  $('#charge-btn').textContent = me.freeLeft > 0 ? `🪙 무료 코인 받기 (C) · ${me.freeLeft}회` : '📺 광고 보고 코인 2개 (C)';
   const stored = me.wins.filter((w) => w.status === 'stored');
   $('#box-badge').hidden = !stored.length;
 
@@ -186,7 +188,7 @@ async function watchAd() {
       const r = await api.call('/ad/claim', { method: 'POST', body: { adId: ad.adId } });
       state.me.credits = r.credits;
       modal.close();
-      toast('코인 1개를 받았어요! 🪙');
+      toast(`코인 ${state.config.ad.reward}개를 받았어요! 🪙`);
       refresh();
     } catch (e) {
       toast(e.message);
@@ -194,7 +196,30 @@ async function watchAd() {
   };
 }
 $('#ad-btn').onclick = watchAd;
-$('#ad-btn-2').onclick = watchAd;
+
+// C키 / 코인 받기 버튼: 오늘 무료 횟수가 남았으면 무료 코인, 아니면 광고
+let charging = false;
+async function chargeKey() {
+  if (charging || !state.me) return;
+  if (state.me.freeLeft <= 0) return watchAd();
+  charging = true;
+  try {
+    const r = await api.call('/free', { method: 'POST' });
+    state.me.credits = r.credits;
+    state.me.freeLeft = r.freeLeft;
+    render();
+    toast(r.freeLeft ? `무료 코인 +1 🪙 (오늘 남은 무료 ${r.freeLeft}회)` : '무료 코인 +1 🪙 이제부터는 광고를 보면 2개씩 받아요');
+  } catch (e) {
+    if (e.status === 429) {
+      state.me.freeLeft = 0;
+      render();
+      watchAd();
+    } else toast(e.message);
+  } finally {
+    charging = false;
+  }
+}
+$('#charge-btn').onclick = chargeKey;
 
 // ───────── 결제 (토스페이먼츠) ─────────
 function renderPackages() {
@@ -332,7 +357,9 @@ document.addEventListener('keydown', (e) => {
   } else if (e.key === ' ') {
     e.preventDefault();
     drop();
-  } else if (e.key === 'c' || e.key === 'C') {
+  } else if (e.code === 'KeyC' && !e.repeat) {
+    chargeKey();
+  } else if (e.code === 'KeyV' && !e.repeat) {
     toggleCamera();
   }
 });

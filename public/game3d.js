@@ -12,6 +12,9 @@ const RAIL_Y = 4.15;
 const CHUTE = { x: 0.1, z: 0.85 };
 const LIMIT = { min: 0.06, max: 0.94 };
 const SPEED = 0.45; // 초당 이동 비율
+const PIVOT_Y = RAIL_Y - 0.16; // 줄이 매달린 지점
+// 흔들림(진자) 설정
+const G = 9.8, SWAY_GAIN = 0.4, SWAY_DAMP = 1.2, SWAY_MAX = 0.4, CLAW_MASS_OFFSET = 0.6;
 const CAM_DIST = 9.6, CAM_Y = 3.1;
 const LOOK = new THREE.Vector3(0, 2.15, 0);
 
@@ -200,7 +203,7 @@ export function createGame(container) {
 
   // 기계 몸체
   const H = SIZE / 2;
-  scene.add(mesh(new THREE.BoxGeometry(SIZE + 0.36, 1.1, SIZE + 0.36), mat('#3b2a6b'), 0, -0.55, 0));
+  scene.add(mesh(new THREE.BoxGeometry(SIZE + 0.36, 1.1, SIZE + 0.36), mat('#3b2a6b'), 0, -0.57, 0));
   const floor = mesh(new THREE.PlaneGeometry(SIZE, SIZE), mat('#f6dcff', { roughness: 0.95 }), 0, 0, 0);
   floor.rotation.x = -Math.PI / 2;
   floor.receiveShadow = true;
@@ -295,6 +298,15 @@ export function createGame(container) {
   let locked = false;
   const input = { sx: 0, sy: 0 };
   let camMode = 0, camAngle = 0;
+  // 흔들림 상태: 각도(x, z)와 각속도(vx, vz), 직전 프레임 받침 위치/속도
+  const swing = { x: 0, z: 0, vx: 0, vz: 0 };
+  const prev = { x: null, z: null, vx: 0, vz: 0 };
+  const holdPoint = new THREE.Vector3();
+  function kick(power) {
+    const a = Math.random() * Math.PI * 2;
+    swing.vx += Math.cos(a) * power;
+    swing.vz += Math.sin(a) * power;
+  }
 
   function resize() {
     const w = container.clientWidth || 360;
@@ -323,16 +335,44 @@ export function createGame(container) {
     camera.position.set(Math.sin(camAngle) * CAM_DIST, CAM_Y, Math.cos(camAngle) * CAM_DIST);
     camera.lookAt(LOOK);
 
-    // 집게
+    // 집게: 받침(carriage)에 줄로 매달린 진자
     const cx = wx(claw.x), cz = wz(claw.z);
-    clawG.position.set(cx, claw.y, cz);
-    for (const h of hinges) h.rotation.x = -(0.12 + claw.open * 0.5);
+    const r = Math.max(0.05, PIVOT_Y - claw.y); // 받침 ~ 집게 거리
+    if (dt > 0) {
+      const L = r + CLAW_MASS_OFFSET;
+      const vx = prev.x === null ? 0 : (cx - prev.x) / dt;
+      const vz = prev.z === null ? 0 : (cz - prev.z) / dt;
+      // 받침이 가속하면 집게는 반대로 뒤처짐
+      swing.vx -= (SWAY_GAIN * (vx - prev.vx)) / L;
+      swing.vz -= (SWAY_GAIN * (vz - prev.vz)) / L;
+      Object.assign(prev, { x: cx, z: cz, vx, vz });
+      for (const [a, v] of [['x', 'vx'], ['z', 'vz']]) {
+        swing[v] += (-(G / L) * Math.sin(swing[a]) - SWAY_DAMP * swing[v]) * dt;
+        swing[a] = THREE.MathUtils.clamp(swing[a] + swing[v] * dt, -SWAY_MAX, SWAY_MAX);
+      }
+    }
+    const hubX = cx + r * Math.sin(swing.x);
+    const hubZ = cz + r * Math.sin(swing.z);
+    const hubY = PIVOT_Y - r * Math.cos(swing.x) * Math.cos(swing.z);
+    clawG.position.set(hubX, hubY, hubZ);
+    clawG.rotation.set(-swing.z, 0, swing.x);
+    const jiggle = Math.min(1, Math.hypot(swing.vx, swing.vz)) * 0.12;
+    hinges.forEach((h, k) => {
+      h.rotation.x = -(0.12 + claw.open * 0.5) + jiggle * Math.sin(t / 55 + k * 2.1);
+    });
     gantry.position.x = cx;
     carriage.position.set(cx, RAIL_Y - 0.08, cz);
-    const top = RAIL_Y - 0.16, bottom = claw.y + 0.09;
-    rope.scale.y = Math.max(0.01, top - bottom);
-    rope.position.set(cx, (top + bottom) / 2, cz);
-    if (held) held.position.set(cx, claw.y - HOLD_OFFSET, cz);
+    const ropeLen = Math.max(0.01, r - 0.09);
+    rope.scale.y = ropeLen;
+    rope.rotation.copy(clawG.rotation);
+    rope.position.set((cx + hubX) / 2, (PIVOT_Y + hubY + 0.09) / 2, (cz + hubZ) / 2);
+    if (held) {
+      clawG.updateMatrixWorld();
+      clawG.localToWorld(holdPoint.set(0, -HOLD_OFFSET, 0));
+      held.position.copy(holdPoint);
+      held.rotation.x = -swing.z;
+      held.rotation.z = swing.x;
+    }
     ring.visible = !locked;
     ring.position.set(cx, 0.012, cz);
 
@@ -391,8 +431,14 @@ export function createGame(container) {
       return camMode;
     },
     lower: () => tween(claw, 'y', GRAB_Y, 1100),
-    raise: () => tween(claw, 'y', TOP_Y, 1000),
-    close: () => tween(claw, 'open', 0, 350),
+    raise() {
+      kick(0.5);
+      return tween(claw, 'y', TOP_Y, 1000);
+    },
+    close() {
+      kick(0.35);
+      return tween(claw, 'open', 0, 350);
+    },
     open: () => tween(claw, 'open', 1, 250),
     /** 슬롯의 인형을 집게에 매달기 */
     take(i) {
@@ -407,6 +453,7 @@ export function createGame(container) {
       const m = held;
       if (!m) return;
       held = null;
+      m.rotation.x = m.rotation.z = 0;
       await tween(m.position, 'y', 0, 450);
       const s = SLOTS[i];
       if (s && !slotMeshes[i]) {
