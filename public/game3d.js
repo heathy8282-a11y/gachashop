@@ -11,10 +11,15 @@ const HOLD_OFFSET = 1.05; // 집게에 매달린 인형의 아래쪽 위치
 const RAIL_Y = 4.15;
 const CHUTE = { x: 0.1, z: 0.85 };
 const LIMIT = { min: 0.06, max: 0.94 };
-const SPEED = 0.45; // 초당 이동 비율
+// 집게 속도 (숫자를 바꾸면 쉽게 조절할 수 있어요)
+const MOVE_SPEED = 0.28; // 좌우·앞뒤 이동: 초당 기계 폭의 비율
+const LOWER_MS = 2200; // 내려가는 시간
+const RAISE_MS = 1600; // 올라오는 시간
+const CARRY_MS_PER_UNIT = 2600; // 자동 이동(배출구로/복귀) 시간: 거리 1당 ms
+const START = CHUTE; // 시작·복귀 위치: 배출구 위
 const PIVOT_Y = RAIL_Y - 0.16; // 줄이 매달린 지점
 // 흔들림(진자) 설정
-const G = 9.8, SWAY_GAIN = 0.4, SWAY_DAMP = 1.2, SWAY_MAX = 0.4, CLAW_MASS_OFFSET = 0.6;
+const G = 9.8, SWAY_GAIN = 0.6, SWAY_DAMP = 1.2, SWAY_MAX = 0.4, CLAW_MASS_OFFSET = 0.6;
 const CAM_DIST = 9.6, CAM_Y = 3.1;
 const LOOK = new THREE.Vector3(0, 2.15, 0);
 
@@ -291,7 +296,7 @@ export function createGame(container) {
   scene.add(ring);
 
   // 상태
-  const claw = { x: 0.5, z: 0.5, y: TOP_Y, open: 1 };
+  const claw = { x: START.x, z: START.z, y: TOP_Y, open: 1 };
   const slotMeshes = [];
   const particles = [];
   let held = null;
@@ -326,8 +331,8 @@ export function createGame(container) {
     // 이동: 화면 기준 방향 → 기계 좌표 (옆 시점이면 축이 바뀜)
     if (!locked && (input.sx || input.sy)) {
       const [dx, dz] = camMode === 0 ? [input.sx, -input.sy] : [-input.sy, -input.sx];
-      claw.x = THREE.MathUtils.clamp(claw.x + dx * SPEED * dt, LIMIT.min, LIMIT.max);
-      claw.z = THREE.MathUtils.clamp(claw.z + dz * SPEED * dt, LIMIT.min, LIMIT.max);
+      claw.x = THREE.MathUtils.clamp(claw.x + dx * MOVE_SPEED * dt, LIMIT.min, LIMIT.max);
+      claw.z = THREE.MathUtils.clamp(claw.z + dz * MOVE_SPEED * dt, LIMIT.min, LIMIT.max);
     }
 
     // 카메라
@@ -430,10 +435,10 @@ export function createGame(container) {
       camMode ^= 1;
       return camMode;
     },
-    lower: () => tween(claw, 'y', GRAB_Y, 1100),
+    lower: () => tween(claw, 'y', GRAB_Y, LOWER_MS),
     raise() {
       kick(0.5);
-      return tween(claw, 'y', TOP_Y, 1000);
+      return tween(claw, 'y', TOP_Y, RAISE_MS);
     },
     close() {
       kick(0.35);
@@ -465,7 +470,7 @@ export function createGame(container) {
     },
     toChute() {
       const d = Math.hypot(claw.x - CHUTE.x, claw.z - CHUTE.z);
-      return moveTo(CHUTE.x, CHUTE.z, d * 1600 + 200);
+      return moveTo(CHUTE.x, CHUTE.z, d * CARRY_MS_PER_UNIT + 300);
     },
     /** 매달린 인형을 배출구로 떨어뜨리기 */
     async dropHeld() {
@@ -475,7 +480,10 @@ export function createGame(container) {
       await tween(m.position, 'y', -1.4, 600);
       scene.remove(m);
     },
-    home: () => moveTo(0.5, 0.5, 600),
+    home() {
+      const d = Math.hypot(claw.x - START.x, claw.z - START.z);
+      return moveTo(START.x, START.z, d * CARRY_MS_PER_UNIT + 300);
+    },
     burst() {
       const colors = ['#ff6fae', '#5ce1c6', '#ffd45c', '#ffffff'];
       const geo = new THREE.SphereGeometry(0.035, 6, 4);
