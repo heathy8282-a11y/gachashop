@@ -1,6 +1,5 @@
--- 뽑기상점 D1 스키마
 CREATE TABLE IF NOT EXISTS users (
-  id TEXT PRIMARY KEY,            -- 32자리 hex, 로그인 토큰 겸 복구코드
+  id TEXT PRIMARY KEY,
   credits INTEGER NOT NULL DEFAULT 0,
   ip TEXT,
   created_at INTEGER NOT NULL
@@ -11,14 +10,14 @@ CREATE TABLE IF NOT EXISTS prizes (
   name TEXT NOT NULL,
   emoji TEXT NOT NULL,
   color TEXT NOT NULL,
-  win_rate REAL NOT NULL,         -- 정중앙으로 잡았을 때 성공 확률 (0~1)
+  win_rate REAL NOT NULL,
   stock INTEGER NOT NULL DEFAULT 0,
   active INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE TABLE IF NOT EXISTS machine_state (
   user_id TEXT PRIMARY KEY,
-  layout TEXT NOT NULL            -- JSON: 슬롯별 prize id
+  layout TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS plays (
@@ -35,7 +34,7 @@ CREATE TABLE IF NOT EXISTS wins (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id TEXT NOT NULL,
   prize_id TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'stored',   -- stored | requested | shipped
+  status TEXT NOT NULL DEFAULT 'stored',
   shipment_id INTEGER,
   created_at INTEGER NOT NULL
 );
@@ -54,7 +53,7 @@ CREATE TABLE IF NOT EXISTS orders (
   user_id TEXT NOT NULL,
   amount INTEGER NOT NULL,
   credits INTEGER NOT NULL,
-  status TEXT NOT NULL DEFAULT 'pending',  -- pending | paid
+  status TEXT NOT NULL DEFAULT 'pending',
   payment_key TEXT,
   created_at INTEGER NOT NULL
 );
@@ -68,7 +67,7 @@ CREATE TABLE IF NOT EXISTS shipments (
   address TEXT NOT NULL,
   address2 TEXT,
   memo TEXT,
-  status TEXT NOT NULL DEFAULT 'requested', -- requested | shipped
+  status TEXT NOT NULL DEFAULT 'requested',
   tracking TEXT,
   created_at INTEGER NOT NULL
 );
