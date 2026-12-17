@@ -320,27 +320,56 @@ async function finish() {
   $('#drop').disabled = false;
 }
 
-// 조작: 화면 기준 방향 (sx: 좌우, sy: 위=안쪽)
-const dir = { sx: 0, sy: 0 };
-const applyDir = () => g3?.setInput(dir.sx, dir.sy);
-document.querySelectorAll('[data-dir]').forEach((btn) => {
-  const [sx, sy] = btn.dataset.dir.split(',').map(Number);
-  const start = (e) => {
-    e.preventDefault();
-    if (sx) dir.sx = sx;
-    if (sy) dir.sy = sy;
-    btn.classList.add('held');
-    applyDir();
-  };
-  const stop = () => {
-    if (sx && dir.sx === sx) dir.sx = 0;
-    if (sy && dir.sy === sy) dir.sy = 0;
-    btn.classList.remove('held');
-    applyDir();
-  };
-  btn.addEventListener('pointerdown', start);
-  ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => btn.addEventListener(ev, stop));
+// 조작: 화면 기준 방향 (sx: 좌우, sy: 위=안쪽). 스틱이 움직이는 중이면 스틱 우선
+const dir = { sx: 0, sy: 0 }; // 키보드
+const stick = { sx: 0, sy: 0, active: false };
+const applyDir = () => (stick.active ? g3?.setInput(stick.sx, stick.sy) : g3?.setInput(dir.sx, dir.sy));
+
+// 아날로그 스틱: 받침 중심에서 손가락까지의 방향과 거리 → -1~1
+const stickEl = $('#stick');
+const knob = stickEl.querySelector('.stick-knob');
+const shaft = stickEl.querySelector('.stick-shaft');
+const STICK_TRAVEL = 52; // 공이 움직일 수 있는 최대 거리(px)
+const DEAD_ZONE = 0.15;
+function setStick(px, py) {
+  knob.style.transform = `translate(-50%, -50%) translate(${px}px, ${py}px)`;
+  const len = Math.hypot(px, py);
+  shaft.style.height = `${len}px`;
+  shaft.style.transform = `translateX(-50%) rotate(${Math.atan2(-px, py)}rad)`;
+}
+function stickMove(e) {
+  const r = stickEl.getBoundingClientRect();
+  let px = e.clientX - (r.left + r.width / 2);
+  let py = e.clientY - (r.top + r.height / 2);
+  const len = Math.hypot(px, py);
+  if (len > STICK_TRAVEL) {
+    px = (px / len) * STICK_TRAVEL;
+    py = (py / len) * STICK_TRAVEL;
+  }
+  setStick(px, py);
+  const mag = Math.min(1, len / STICK_TRAVEL);
+  const k = mag < DEAD_ZONE ? 0 : (mag - DEAD_ZONE) / (1 - DEAD_ZONE) / (mag || 1);
+  stick.sx = (px / STICK_TRAVEL) * k;
+  stick.sy = (-py / STICK_TRAVEL) * k;
+  applyDir();
+}
+function stickEnd() {
+  stick.active = false;
+  stick.sx = stick.sy = 0;
+  stickEl.classList.remove('active');
+  setStick(0, 0);
+  applyDir();
+}
+stickEl.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  stickEl.setPointerCapture(e.pointerId);
+  stick.active = true;
+  stickEl.classList.add('active');
+  stickMove(e);
 });
+stickEl.addEventListener('pointermove', (e) => stick.active && stickMove(e));
+stickEl.addEventListener('pointerup', stickEnd);
+stickEl.addEventListener('pointercancel', stickEnd);
 $('#drop').onclick = drop;
 function toggleCamera() {
   if (!g3) return;

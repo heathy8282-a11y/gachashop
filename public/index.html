@@ -20,18 +20,18 @@
         <div id="stage" aria-label="3D 인형뽑기 기계"></div>
       </div>
       <div class="controls">
-        <div class="dpad">
-          <button class="ctl up" data-dir="0,1" aria-label="안쪽으로">▲</button>
-          <button class="ctl left" data-dir="-1,0" aria-label="왼쪽">◀</button>
-          <button class="ctl right" data-dir="1,0" aria-label="오른쪽">▶</button>
-          <button class="ctl down" data-dir="0,-1" aria-label="앞쪽으로">▼</button>
+        <div class="stick" id="stick" role="slider" aria-label="집게 이동 스틱">
+          <span class="mark up">▲</span><span class="mark down">▼</span><span class="mark left">◀</span><span class="mark right">▶</span>
+          <div class="stick-cover"></div>
+          <div class="stick-shaft"></div>
+          <div class="stick-knob"></div>
         </div>
         <div class="actions">
           <button class="drop" id="drop">뽑기! <small>코인 1개</small></button>
           <button class="btn ghost" id="cam">📷 옆에서 보기</button>
         </div>
       </div>
-      <p class="hint">방향 버튼으로 집게를 옮기고, <b>옆에서 보기</b>로 앞뒤 위치를 맞춘 뒤 <b>뽑기</b>!<br />화면을 끌면 돌려볼 수 있어요 · 두 번 탭하면 정면<br />키보드: 방향키 / Space 뽑기 / C 코인 받기 / V 시점 전환</p>
+      <p class="hint">스틱으로 집게를 옮기고, <b>옆에서 보기</b>로 앞뒤 위치를 맞춘 뒤 <b>뽑기</b>!<br />화면을 끌면 돌려볼 수 있어요 · 두 번 탭하면 정면<br />키보드: 방향키 / Space 뽑기 / C 코인 받기 / V 시점 전환</p>
       <div class="quick">
         <button class="btn ghost" id="charge-btn">🪙 코인 받기 (C)</button>
         <button class="btn ghost" data-goto="charge">💳 코인 충전</button>

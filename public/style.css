@@ -56,19 +56,40 @@ main { max-width: 440px; margin: 0 auto; padding: 8px 16px; }
 #stage canvas { display: block; }
 .nogl { height: 100%; display: grid; place-items: center; color: var(--muted); padding: 20px; text-align: center; }
 
-.controls { display: grid; grid-template-columns: 186px 1fr; gap: 14px; margin-top: 16px; align-items: center; }
-.dpad { display: grid; grid-template-columns: repeat(3, 58px); grid-template-rows: repeat(3, 52px); gap: 6px; }
-.dpad .up { grid-area: 1 / 2; }
-.dpad .left { grid-area: 2 / 1; }
-.dpad .right { grid-area: 2 / 3; }
-.dpad .down { grid-area: 3 / 2; }
+.controls { display: grid; grid-template-columns: 160px 1fr; gap: 14px; margin-top: 16px; align-items: center; }
+
+/* 오락실 레버 스틱 */
+.stick {
+  position: relative; width: 160px; height: 160px; border-radius: 50%;
+  background: radial-gradient(circle at 50% 40%, #3a2e66, #1d1638 70%);
+  box-shadow: inset 0 6px 14px rgba(0,0,0,.55), 0 0 0 3px #5ce1c6, 0 0 18px rgba(92,225,198,.35), 0 6px 0 #120d24;
+  touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab;
+}
+.stick.active { cursor: grabbing; }
+.stick .mark { position: absolute; color: rgba(255,255,255,.28); font-size: 12px; pointer-events: none; }
+.stick .up { top: 8px; left: 50%; transform: translateX(-50%); }
+.stick .down { bottom: 8px; left: 50%; transform: translateX(-50%); }
+.stick .left { left: 10px; top: 50%; transform: translateY(-50%); }
+.stick .right { right: 10px; top: 50%; transform: translateY(-50%); }
+.stick-cover {
+  position: absolute; left: 50%; top: 50%; width: 34px; height: 34px; border-radius: 50%;
+  transform: translate(-50%, -50%); background: #0e0a1c; box-shadow: inset 0 2px 4px rgba(0,0,0,.8);
+}
+.stick-shaft {
+  position: absolute; left: 50%; top: 50%; width: 14px; height: 0; border-radius: 7px;
+  background: linear-gradient(90deg, #8a8a9a, #e8e8f0 45%, #7a7a8a);
+  transform-origin: 50% 0; transform: translateX(-50%);
+}
+.stick-knob {
+  position: absolute; left: 50%; top: 50%; width: 64px; height: 64px; border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: radial-gradient(circle at 35% 30%, #fff 0 8%, #ffb3d3 18%, #ff6fae 45%, #c7387a 100%);
+  box-shadow: 0 8px 14px rgba(0,0,0,.45), inset 0 -4px 8px rgba(0,0,0,.25);
+  pointer-events: none;
+}
+.stick:not(.active) .stick-knob { transition: transform .18s cubic-bezier(.3, 1.6, .5, 1); }
 .actions { display: grid; gap: 10px; }
 .actions .drop { height: 112px; }
-.ctl {
-  border: 0; border-radius: 14px; background: var(--panel2); font-size: 20px;
-  box-shadow: 0 5px 0 #1a1430; user-select: none; -webkit-user-select: none; touch-action: none;
-}
-.ctl:active, .ctl.held { transform: translateY(3px); box-shadow: 0 2px 0 #1a1430; }
 .drop {
   border: 0; border-radius: 18px; background: var(--pink); color: #fff; font-weight: 800; font-size: 22px;
   box-shadow: 0 5px 0 #b33d79; display: flex; flex-direction: column; align-items: center; justify-content: center;
