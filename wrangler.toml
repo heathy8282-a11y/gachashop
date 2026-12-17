@@ -1,0 +1,9 @@
+name = "gachashop"
+pages_build_output_dir = "./public"
+compatibility_date = "2026-12-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "gachashop"
+# `npx wrangler d1 create gachashop` 실행 후 나오는 database_id 로 바꾸세요
+database_id = "00000000-0000-0000-0000-000000000000"

@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>뽑기상점 · 온라인 인형뽑기</title>
+  <meta name="description" content="광고 보고 무료로, 또는 코인 충전으로 인형을 뽑고 집으로 배송받으세요." />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="logo">🕹️</span> 뽑기상점</div>
+    <button class="coin-pill" data-goto="charge" title="코인 충전">🪙 <b id="credits">0</b></button>
+  </header>
+
+  <main>
+    <!-- 게임 -->
+    <section class="tab active" id="tab-game">
+      <div class="machine">
+        <canvas id="stage" width="360" height="480" aria-label="인형뽑기 기계"></canvas>
+      </div>
+      <div class="controls">
+        <button class="ctl" id="left" aria-label="왼쪽">◀</button>
+        <button class="drop" id="drop">뽑기! <small>코인 1개</small></button>
+        <button class="ctl" id="right" aria-label="오른쪽">▶</button>
+      </div>
+      <p class="hint">◀ ▶ 로 집게를 옮기고 <b>뽑기</b>를 누르세요. 키보드: ← → / Space</p>
+      <div class="quick">
+        <button class="btn ghost" id="ad-btn-2">📺 광고 보고 무료 코인</button>
+        <button class="btn ghost" data-goto="charge">💳 코인 충전</button>
+      </div>
+    </section>
+
+    <!-- 보관함 -->
+    <section class="tab" id="tab-box">
+      <h2>내 보관함</h2>
+      <p class="sub">뽑은 인형을 골라 집으로 배송받으세요.</p>
+      <div id="wins" class="wins"></div>
+      <button class="btn primary wide" id="ship-btn" disabled>선택한 인형 배송 신청</button>
+      <h3>배송 내역</h3>
+      <div id="ships" class="ships"></div>
+    </section>
+
+    <!-- 충전 -->
+    <section class="tab" id="tab-charge">
+      <h2>코인 받기</h2>
+      <div class="card ad-card">
+        <div>
+          <b>📺 광고 보고 무료 코인</b>
+          <p class="sub">광고 1편 = 코인 1개 · 오늘 <span id="ads-left">-</span>번 남음</p>
+        </div>
+        <button class="btn primary" id="ad-btn">시청하기</button>
+      </div>
+      <h3>코인 충전</h3>
+      <div id="packages" class="packages"></div>
+      <p class="sub small">결제는 토스페이먼츠로 안전하게 처리됩니다. 사용하지 않은 코인은 결제일로부터 7일 이내 환불 가능합니다.</p>
+    </section>
+
+    <!-- 내 정보 -->
+    <section class="tab" id="tab-me">
+      <h2>내 정보</h2>
+      <div class="card">
+        <b>복구코드</b>
+        <p class="sub">다른 기기나 브라우저에서 내 코인과 인형을 불러올 때 필요해요. 남에게 알려주지 마세요.</p>
+        <div class="row"><code id="code">-</code><button class="btn ghost" id="copy-code">복사</button></div>
+      </div>
+      <div class="card">
+        <b>다른 계정 불러오기</b>
+        <div class="row"><input id="restore-input" placeholder="복구코드 32자리" maxlength="32" /><button class="btn" id="restore-btn">불러오기</button></div>
+      </div>
+      <div class="card small">
+        <b>안내</b>
+        <ul>
+          <li>당첨 인형은 보관함에 보관되며, 배송 신청 후 영업일 기준 3~5일 내 발송됩니다.</li>
+          <li>인형별 성공 확률은 집게 위치에 따라 달라집니다. 인형 정중앙을 노려보세요!</li>
+          <li>문의: 사이트 운영자에게 연락해주세요.</li>
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <nav class="tabbar">
+    <button data-goto="game" class="on">🕹️<span>게임</span></button>
+    <button data-goto="box">🎁<span>보관함</span><i id="box-badge" hidden></i></button>
+    <button data-goto="charge">🪙<span>충전</span></button>
+    <button data-goto="me">👤<span>내 정보</span></button>
+  </nav>
+
+  <!-- 광고 모달 -->
+  <dialog id="ad-modal" class="modal">
+    <div class="ad-slot" id="ad-slot">
+      <!-- 여기에 실제 보상형 광고(예: Google Ad Manager 보상형 광고)를 연결하세요 -->
+      <div class="ad-placeholder">광고 영역<br /><small>광고 네트워크 연동 전 임시 화면</small></div>
+    </div>
+    <p>광고가 끝나면 코인이 지급돼요 · <b id="ad-count">15</b>초</p>
+    <button class="btn primary wide" id="ad-claim" disabled>코인 받기</button>
+  </dialog>
+
+  <!-- 당첨 모달 -->
+  <dialog id="win-modal" class="modal center">
+    <div class="win-emoji" id="win-emoji">🧸</div>
+    <h2>축하해요! <span id="win-name"></span> 획득!</h2>
+    <p class="sub">보관함에 담겼어요. 원할 때 배송 신청하세요.</p>
+    <div class="row">
+      <button class="btn ghost" data-close>계속 뽑기</button>
+      <button class="btn primary" data-goto="box" data-close>보관함 보기</button>
+    </div>
+  </dialog>
+
+  <!-- 배송 신청 모달 -->
+  <dialog id="ship-modal" class="modal">
+    <form id="ship-form" method="dialog">
+      <h2>배송 신청</h2>
+      <p class="sub" id="ship-summary"></p>
+      <label>받는 분 <input name="name" required maxlength="30" autocomplete="name" /></label>
+      <label>연락처 <input name="phone" required placeholder="010-0000-0000" inputmode="tel" autocomplete="tel" /></label>
+      <label>주소
+        <div class="row"><input name="zipcode" required placeholder="우편번호" readonly /><button type="button" class="btn ghost" id="find-addr">주소 검색</button></div>
+      </label>
+      <input name="address" required placeholder="기본 주소" readonly />
+      <input name="address2" placeholder="상세 주소" maxlength="100" />
+      <label>배송 메모 <input name="memo" maxlength="200" placeholder="문 앞에 놓아주세요" /></label>
+      <div class="row">
+        <button type="button" class="btn ghost" data-close>취소</button>
+        <button type="submit" class="btn primary" value="ok">신청하기</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status"></div>
+
+  <script src="https://js.tosspayments.com/v2/standard"></script>
+  <script src="https://t1.daumcdn.net/mapjsapi/bundle/postcode/prod/postcode.v2.js"></script>
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

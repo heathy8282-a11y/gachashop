@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>결제 실패 · 뽑기상점</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <main style="text-align:center;padding-top:80px">
+    <div class="win-emoji">😥</div>
+    <h2>결제가 완료되지 않았어요</h2>
+    <p class="sub" id="msg"></p>
+    <a class="btn primary" href="/" style="display:inline-block;text-decoration:none;margin-top:20px">돌아가기</a>
+  </main>
+  <script>
+    document.getElementById('msg').textContent = new URLSearchParams(location.search).get('message') || '';
+  </script>
+</body>
+</html>

@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>결제 확인 중 · 뽑기상점</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <main style="text-align:center;padding-top:80px">
+    <div class="win-emoji" id="icon">⏳</div>
+    <h2 id="title">결제를 확인하고 있어요…</h2>
+    <p class="sub" id="desc">창을 닫지 마세요.</p>
+    <a class="btn primary" href="/" style="display:inline-block;text-decoration:none;margin-top:20px">게임으로 돌아가기</a>
+  </main>
+  <script>
+    (async () => {
+      const q = new URLSearchParams(location.search);
+      const token = localStorage.getItem('gs_token');
+      try {
+        const res = await fetch('/api/pay/confirm', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token },
+          body: JSON.stringify({ paymentKey: q.get('paymentKey'), orderId: q.get('orderId'), amount: Number(q.get('amount')) }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error);
+        document.getElementById('icon').textContent = '🪙';
+        document.getElementById('title').textContent = '충전 완료!';
+        document.getElementById('desc').textContent = data.already ? '이미 처리된 결제예요.' : `코인 ${data.credits}개가 지급됐어요.`;
+      } catch (e) {
+        document.getElementById('icon').textContent = '⚠️';
+        document.getElementById('title').textContent = '결제 확인에 실패했어요';
+        document.getElementById('desc').textContent = (e.message || '') + ' 문제가 계속되면 고객센터에 문의해주세요.';
+      }
+    })();
+  </script>
+</body>
+</html>
