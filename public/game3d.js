@@ -6,9 +6,8 @@ import * as THREE from 'three';
 const SIZE = 3.6; // 기계 안쪽 가로/세로 (월드 단위)
 const TOP_Y = 3.7; // 집게 대기 높이
 const GRAB_R = 0.1; // 잡을 수 있는 범위 (서버 lib/util.js 의 GRAB_RADIUS 와 같게)
-const GRAB_ABOVE = 0.25; // 집게가 인형 윗면보다 이만큼 위까지 내려감
-const GRAB_EMPTY_Y = 0.65; // 아래에 인형이 없을 때 내려가는 높이
-const HOLD_OFFSET = 1.05; // 집게에 매달린 인형의 아래쪽 위치
+const CLAW_PAD = 0.03; // 집게 발톱 두께: 인형 표면과 이만큼 떨어져 멈춤
+const SQUISH = 0.05; // 얹힌 인형이 아래 인형을 살짝 누르는 정도
 const RAIL_Y = 4.15;
 const CHUTE = { x: 0.1, z: 0.85 };
 const LIMIT = { min: 0.06, max: 0.94 };
@@ -30,7 +29,6 @@ const LOOK = new THREE.Vector3(0, 2.15, 0);
 const wx = (fx) => (fx - 0.5) * SIZE;
 const wz = (fz) => (fz - 0.5) * SIZE;
 
-const STACK_Y = 0.38; // 다른 인형 위에 얹힌 인형의 바닥 높이
 const DROP_FROM_Y = 4.0; // 새 인형이 떨어지기 시작하는 높이
 
 // 자세별 기울기 [x, z]. 작은 흔들림(j)은 uid 로 정해서 매번 같게
@@ -203,12 +201,101 @@ export function fitPose(m, item, rx, rz) {
   const ox = -center.x;
   const oz = -center.z;
   box.setFromObject(m);
-  const y = (item.layer ? STACK_Y : 0) - box.min.y;
+  const y = -box.min.y;
   m.position.copy(saved[0]);
   m.rotation.copy(saved[1]);
   inner.rotation.copy(saved[2]);
   inner.position.copy(saved[3]);
   return { ox, oz, y };
+}
+
+/** 서버가 정한 자리·자세로 놓였을 때의 최종 상태 (바닥에 놓인 높이 기준) */
+export function restFor(m, item) {
+  const [rx, rz] = poseRotation(item);
+  const { ox, oz, y } = fitPose(m, item, rx, rz);
+  return { x: wx(item.x), y, z: wz(item.z), yaw: item.yaw, rx, rz, ox, oz };
+}
+export function applyRest(m, r) {
+  const { inner } = m.userData;
+  m.position.set(r.x, r.y, r.z);
+  m.rotation.set(0, r.yaw, 0);
+  inner.rotation.set(r.rx, 0, r.rz);
+  inner.position.set(r.ox, 0, r.oz);
+  m.updateMatrixWorld(true);
+}
+
+/** 인형을 이루는 덩어리들: 구는 정확한 모양, 나머지(귀·부리 등)는 상자로 */
+export function solidsOf(m) {
+  m.updateMatrixWorld(true);
+  const out = [];
+  m.traverse((o) => {
+    if (!o.isMesh) return;
+    const g = o.geometry;
+    if (!g.boundingBox) g.computeBoundingBox();
+    const sc = o.getWorldScale(new THREE.Vector3());
+    const ws = g.boundingBox.getBoundingSphere(new THREE.Sphere()).applyMatrix4(o.matrixWorld);
+    out.push({
+      c: ws.center,
+      rad2: (ws.radius + 0.1) ** 2, // 빠른 거리 검사용 (여유 0.1)
+      inv: o.matrixWorld.clone().invert(),
+      r: g.type === 'SphereGeometry' ? g.parameters.radius : 0,
+      box: g.boundingBox,
+      scale: Math.min(sc.x, sc.y, sc.z),
+    });
+  });
+  return out;
+}
+const _p = new THREE.Vector3();
+/** 점이 인형 덩어리 안에 있는지. shrink > 0 이면 표면을 그만큼 안쪽으로(눌림 허용), < 0 이면 바깥으로 */
+export function insideSolids(solids, p, shrink = 0) {
+  for (const s of solids) {
+    if (p.distanceToSquared(s.c) > s.rad2) continue;
+    _p.copy(p).applyMatrix4(s.inv);
+    const k = shrink / s.scale;
+    if (s.r) {
+      if (_p.length() < s.r - k) return true;
+    } else {
+      const b = s.box;
+      if (_p.x > b.min.x + k && _p.x < b.max.x - k && _p.y > b.min.y + k && _p.y < b.max.y - k &&
+        _p.z > b.min.z + k && _p.z < b.max.z - k) return true;
+    }
+  }
+  return false;
+}
+/** 인형 겉면의 점들 (겹침 검사용) */
+export function surfacePoints(m, step = 4) {
+  m.updateMatrixWorld(true);
+  const pts = [];
+  m.traverse((o) => {
+    if (!o.isMesh) return;
+    const pos = o.geometry.attributes.position;
+    for (let i = 0; i < pos.count; i += step) pts.push(new THREE.Vector3().fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld));
+  });
+  return pts;
+}
+/**
+ * 위에 얹힌 인형을 아래 인형들과 겹치지 않는 가장 낮은 높이까지 올림 (살짝 눌린 정도는 허용).
+ * m 과 supports 는 최종 자세(applyRest)로 놓여 있어야 함. 올릴 높이를 돌려줌
+ */
+export function stackLift(m, supports) {
+  const near = supports.filter((o) => Math.hypot(o.position.x - m.position.x, o.position.z - m.position.z) < 1.6);
+  const solids = near.flatMap(solidsOf);
+  const pts = surfacePoints(m, 2);
+  const own = solidsOf(m);
+  const theirs = near.flatMap((o) => surfacePoints(o, 2));
+  const q = new THREE.Vector3();
+  // 양쪽 모두 검사: 위 인형의 겉면이 아래 인형 속에, 아래 인형의 겉면이 위 인형 속에 들어가면 겹침
+  const hits = (dy) =>
+    pts.some((p) => insideSolids(solids, q.set(p.x, p.y + dy, p.z), SQUISH)) ||
+    theirs.some((p) => insideSolids(own, q.set(p.x, p.y - dy, p.z), SQUISH));
+  if (!hits(0)) return 0;
+  let lo = 0, hi = 1.6;
+  for (let k = 0; k < 12; k++) {
+    const mid = (lo + hi) / 2;
+    if (hits(mid)) lo = mid;
+    else hi = mid;
+  }
+  return hi;
 }
 
 /** 인형 모델(안쪽)과 위치·방향(바깥)을 묶은 그룹 */
@@ -334,7 +421,14 @@ export function createGame(container, { onView } = {}) {
   scene.add(gantry, carriage, rope);
 
   const clawG = new THREE.Group();
-  clawG.add(mesh(new THREE.CylinderGeometry(0.14, 0.17, 0.18, 20), metal));
+  const hub = mesh(new THREE.CylinderGeometry(0.14, 0.17, 0.18, 20), metal);
+  clawG.add(hub);
+  // 충돌 검사에 쓰는 집게 위의 점들 [부품, 부품 기준 위치]
+  const clawSamples = [[hub, new THREE.Vector3(0, -0.09, 0)]];
+  for (let k = 0; k < 6; k++) {
+    const a = (k * Math.PI) / 3;
+    clawSamples.push([hub, new THREE.Vector3(Math.cos(a) * 0.16, -0.09, Math.sin(a) * 0.16)]);
+  }
   const hinges = [];
   for (let k = 0; k < 3; k++) {
     const pivot = new THREE.Group();
@@ -345,6 +439,10 @@ export function createGame(container, { onView } = {}) {
     const tip = mesh(new THREE.BoxGeometry(0.05, 0.2, 0.05), metal, 0, -0.47, -0.05);
     tip.rotation.x = 0.8;
     hinge.add(upper, tip);
+    for (const part of [upper, tip]) {
+      const hh = part.geometry.parameters.height / 2;
+      for (let k = 0; k <= 4; k++) clawSamples.push([part, new THREE.Vector3(0, -hh + (hh * k) / 2, 0)]);
+    }
     pivot.add(hinge);
     clawG.add(pivot);
     hinges.push(hinge);
@@ -388,7 +486,6 @@ export function createGame(container, { onView } = {}) {
   // 흔들림 상태: 각도(x, z)와 각속도(vx, vz), 직전 프레임 받침 위치/속도
   const swing = { x: 0, z: 0, vx: 0, vz: 0 };
   const prev = { x: null, z: null, vx: 0, vz: 0 };
-  const holdPoint = new THREE.Vector3();
   function kick(power) {
     const a = Math.random() * Math.PI * 2;
     swing.vx += Math.cos(a) * power;
@@ -458,14 +555,6 @@ export function createGame(container, { onView } = {}) {
     rope.scale.y = ropeLen;
     rope.rotation.copy(clawG.rotation);
     rope.position.set((cx + hubX) / 2, (PIVOT_Y + hubY + 0.09) / 2, (cz + hubZ) / 2);
-    if (held) {
-      clawG.updateMatrixWorld();
-      clawG.localToWorld(holdPoint.set(0, -HOLD_OFFSET, 0));
-      held.position.copy(holdPoint);
-      held.position.y = Math.max(0, held.position.y);
-      held.rotation.x = -swing.z;
-      held.rotation.z = swing.x;
-    }
     // 조준 표시: 잡을 수 있는 범위에 인형이 있으면 핑크 + 인형이 은은하게 빛남
     const aim = locked ? null : targetUnderClaw();
     if (aim !== aimed) {
@@ -531,26 +620,87 @@ export function createGame(container, { onView } = {}) {
   el.style.cursor = 'grab';
 
   const box = new THREE.Box3();
-  /** 인형을 서버가 정한 자리·자세로 (animate 면 굴러가듯 이동) */
-  function placeMesh(m, item, animate) {
-    const [rx, rz] = poseRotation(item);
-    const { ox, oz, y } = fitPose(m, item, rx, rz);
+  /** 인형을 최종 상태(rest)로. animate 면 굴러가듯 이동, fall 이면 위에서 떨어지듯 */
+  function placeMesh(m, r, animate, fall = false) {
     const { inner } = m.userData;
-    m.userData.layer = item.layer;
     if (!animate) {
-      m.position.set(wx(item.x), y, wz(item.z));
-      m.rotation.set(0, item.yaw, 0);
-      inner.rotation.set(rx, 0, rz);
-      inner.position.set(ox, 0, oz);
+      applyRest(m, r);
       return Promise.resolve();
     }
-    const ms = 450;
-    m.rotation.x = m.rotation.z = 0;
+    const ms = fall ? 700 : 450;
+    // 각도는 가까운 쪽으로 돌기
+    const yaw = m.rotation.y + Math.atan2(Math.sin(r.yaw - m.rotation.y), Math.cos(r.yaw - m.rotation.y));
     return Promise.all([
-      tween(m.position, 'x', wx(item.x), ms), tween(m.position, 'y', y, ms), tween(m.position, 'z', wz(item.z), ms),
-      tween(m.rotation, 'y', item.yaw, ms), tween(inner.rotation, 'x', rx, ms), tween(inner.rotation, 'z', rz, ms),
-      tween(inner.position, 'x', ox, ms), tween(inner.position, 'z', oz, ms),
+      tween(m.position, 'x', r.x, ms), tween(m.position, 'y', r.y, ms, fall ? bounce : undefined), tween(m.position, 'z', r.z, ms),
+      tween(m.rotation, 'x', 0, ms), tween(m.rotation, 'z', 0, ms), tween(m.rotation, 'y', yaw, ms),
+      tween(inner.rotation, 'x', r.rx, ms), tween(inner.rotation, 'z', r.rz, ms),
+      tween(inner.position, 'x', r.ox, ms), tween(inner.position, 'z', r.oz, ms),
     ]);
+  }
+
+  /**
+   * 모든 인형의 최종 상태 계산: 바닥 인형은 바닥에, 얹힌 인형은 아래 인형 위에 실제로 닿는 높이에.
+   * 계산하는 동안만 잠깐 최종 자세로 옮겼다가 되돌림
+   */
+  function computeRests(entries) {
+    const saved = entries.map(([m]) => [m, m.position.clone(), m.rotation.clone(), m.userData.inner.position.clone(), m.userData.inner.rotation.clone()]);
+    const floor = [];
+    for (const [m, it] of entries) {
+      m.userData.next = restFor(m, it);
+      applyRest(m, m.userData.next);
+      if (!it.layer) floor.push(m);
+    }
+    for (const [m, it] of entries) {
+      if (!it.layer) continue;
+      // 자기 자신과 주변 바닥 인형이 그대로면 지난번 계산 재사용
+      const near = floor.filter((o) => Math.hypot(o.position.x - m.position.x, o.position.z - m.position.z) < 1.6);
+      const key = [m.userData.uid, JSON.stringify(m.userData.next), ...near.map((o) => o.userData.uid + JSON.stringify(o.userData.next))].join('|');
+      if (m.userData.liftKey !== key) {
+        m.userData.liftKey = key;
+        m.userData.lift = stackLift(m, near);
+      }
+      m.userData.next.y += m.userData.lift;
+    }
+    for (const [m, p, r, ip, ir] of saved) {
+      m.position.copy(p);
+      m.rotation.copy(r);
+      m.userData.inner.position.copy(ip);
+      m.userData.inner.rotation.copy(ir);
+      m.updateMatrixWorld(true);
+    }
+  }
+  const sameRest = (a, b) => a && b && ['x', 'y', 'z', 'yaw', 'rx', 'rz', 'ox', 'oz'].every((k) => Math.abs(a[k] - b[k]) < 0.005);
+
+  /** 집게가 (x,z 위치, 높이 y, 벌린 정도 open)일 때 인형이나 바닥에 닿는지 */
+  const _q = new THREE.Vector3();
+  function clawTouches(y, open, solids) {
+    const saved = [clawG.position.clone(), clawG.rotation.clone(), hinges.map((h) => h.rotation.x)];
+    clawG.position.set(wx(claw.x), y, wz(claw.z));
+    clawG.rotation.set(0, 0, 0);
+    for (const h of hinges) h.rotation.x = -(0.12 + open * 0.5);
+    clawG.updateMatrixWorld(true);
+    let hit = false;
+    for (const [o, lp] of clawSamples) {
+      _q.copy(lp).applyMatrix4(o.matrixWorld);
+      if (_q.y < 0.02 || insideSolids(solids, _q, -CLAW_PAD)) {
+        hit = true;
+        break;
+      }
+    }
+    clawG.position.copy(saved[0]);
+    clawG.rotation.copy(saved[1]);
+    hinges.forEach((h, k) => (h.rotation.x = saved[2][k]));
+    clawG.updateMatrixWorld(true);
+    return hit;
+  }
+  /** 집게가 신경 쓸 인형: 잡을 인형이 있으면 그 인형만, 없으면 주변 전부 */
+  function solidsNearClaw() {
+    const t = targetUnderClaw();
+    if (t) return solidsOf(t);
+    const cx = wx(claw.x), cz = wz(claw.z);
+    return [...meshes.values()]
+      .filter((m) => m.visible && Math.hypot(m.position.x - cx, m.position.z - cz) < 1.6)
+      .flatMap(solidsOf);
   }
 
   /** 집게 바로 아래(잡을 수 있는 범위)의 인형. 위에 얹힌 인형 우선 (서버 판정과 같은 규칙) */
@@ -573,15 +723,15 @@ export function createGame(container, { onView } = {}) {
   }
 
   /** 새 인형이 위에서 떨어져 자리에 놓임 */
-  async function dropIn(m, item, delay) {
-    placeMesh(m, item, false);
+  async function dropIn(m, r, delay, yaw) {
+    placeMesh(m, r, false);
     const restY = m.position.y;
     m.visible = false;
     m.position.y = DROP_FROM_Y;
-    m.rotation.y = item.yaw + 2.5;
-    await new Promise((r) => setTimeout(r, delay));
+    m.rotation.y = yaw + 2.5;
+    await new Promise((res) => setTimeout(res, delay));
     m.visible = true;
-    await Promise.all([tween(m.position, 'y', restY, 1100, bounce), tween(m.rotation, 'y', item.yaw, 1100)]);
+    await Promise.all([tween(m.position, 'y', restY, 1100, bounce), tween(m.rotation, 'y', yaw, 1100)]);
   }
 
   const moveTo = (x, z, ms) => Promise.all([tween(claw, 'x', x, ms), tween(claw, 'z', z, ms)]);
@@ -599,23 +749,36 @@ export function createGame(container, { onView } = {}) {
           meshes.delete(uid);
         }
       }
-      let drops = 0;
+      const entries = [];
+      const fresh = new Set();
       for (const it of items) {
-        const key = [it.id, it.x, it.z, it.yaw, it.pose, it.layer].join('|');
         let m = meshes.get(it.uid);
-        if (m && m.userData.key === key) continue;
-        if (m && m.userData.id === it.id) {
-          m.userData.key = key;
-          placeMesh(m, it, true);
-          continue;
+        if (m && m.userData.id !== it.id) {
+          scene.remove(m);
+          m = null;
         }
-        if (m) scene.remove(m);
-        m = buildMesh(it);
-        m.userData.key = key;
-        meshes.set(it.uid, m);
-        scene.add(m);
-        if (shouldDrop(it)) dropIn(m, it, drops++ * 350);
-        else placeMesh(m, it, false);
+        if (!m) {
+          m = buildMesh(it);
+          meshes.set(it.uid, m);
+          scene.add(m);
+          fresh.add(m);
+        }
+        entries.push([m, it]);
+      }
+      // 바닥 인형을 먼저 놓고, 얹힌 인형은 그 위에 닿는 높이로
+      entries.sort((a, b) => a[1].layer - b[1].layer);
+      computeRests(entries);
+      let drops = 0;
+      for (const [m, it] of entries) {
+        const r = m.userData.next;
+        if (fresh.has(m)) {
+          if (shouldDrop(it)) dropIn(m, r, drops++ * 350, it.yaw);
+          else placeMesh(m, r, false);
+        } else if (!sameRest(r, m.userData.rest)) {
+          placeMesh(m, r, true);
+        }
+        m.userData.rest = r;
+        m.userData.layer = it.layer;
       }
     },
     setInput(sx, sy) {
@@ -634,13 +797,13 @@ export function createGame(container, { onView } = {}) {
       viewChanged();
       return isSide();
     },
-    /** 집게 아래 인형의 윗면 높이까지 내려감 (화면 연출, 판정은 서버) */
+    /** 집게를 벌린 채 내려가다 인형(또는 바닥)에 닿기 직전에 멈춤 (화면 연출, 판정은 서버) */
     lower() {
-      const t = targetUnderClaw();
-      let y = GRAB_EMPTY_Y;
-      if (t) {
-        t.updateMatrixWorld(true);
-        y = Math.max(GRAB_EMPTY_Y, box.setFromObject(t).max.y + GRAB_ABOVE);
+      const solids = solidsNearClaw();
+      let y = TOP_Y;
+      for (let yy = TOP_Y; yy > -0.6; yy -= 0.02) {
+        if (clawTouches(yy, claw.open, solids)) break;
+        y = yy;
       }
       return tween(claw, 'y', y, LOWER_MS);
     },
@@ -648,38 +811,47 @@ export function createGame(container, { onView } = {}) {
       kick(0.5);
       return tween(claw, 'y', TOP_Y, RAISE_MS);
     },
+    /** 발톱을 오므리다 인형 표면에 닿으면 멈춤 (아무것도 없으면 끝까지) */
     close() {
       kick(0.35);
-      return tween(claw, 'open', 0, 350);
+      const solids = solidsNearClaw();
+      let open = claw.open;
+      for (let o = claw.open; o >= 0; o -= 0.04) {
+        if (clawTouches(claw.y, o, solids)) break;
+        open = Math.max(0, o);
+      }
+      if (open < 0.04) open = 0;
+      return tween(claw, 'open', open, 350);
     },
     open: () => tween(claw, 'open', 1, 250),
-    /** 인형을 집게에 매달기 (똑바로 선 자세로) */
+    /** 인형을 지금 모습 그대로 집게에 붙여 함께 들어 올림 */
     take(uid) {
       const m = meshes.get(uid);
       if (!m) return false;
       meshes.delete(uid);
       setGlow(m, false);
       if (aimed === m) aimed = null;
-      m.userData.inner.rotation.set(0, 0, 0);
-      m.userData.inner.position.set(0, 0, 0);
+      clawG.attach(m);
       held = m;
       return true;
     },
-    /** 집게에서 미끄러져 떨어진 뒤, 서버가 정한 새 자리·자세로 굴러감 */
+    /** 집게에서 미끄러져 떨어진 뒤, 서버가 정한 새 자리·자세로 */
     async slip(items) {
       const m = held;
       if (!m) return;
       held = null;
-      m.rotation.x = m.rotation.z = 0;
-      await tween(m.position, 'y', 0.05, 450);
+      scene.attach(m);
       const it = items.find((i) => i.uid === m.userData.uid);
       if (!it) {
         scene.remove(m);
         return;
       }
-      m.userData.key = [it.id, it.x, it.z, it.yaw, it.pose, it.layer].join('|');
       meshes.set(it.uid, m);
-      await placeMesh(m, it, true);
+      m.userData.layer = it.layer;
+      const entries = items.filter((i) => meshes.has(i.uid)).map((i) => [meshes.get(i.uid), i]).sort((a, b) => a[1].layer - b[1].layer);
+      computeRests(entries);
+      m.userData.rest = m.userData.next;
+      await placeMesh(m, m.userData.rest, true, true);
     },
     toChute() {
       const d = Math.hypot(claw.x - CHUTE.x, claw.z - CHUTE.z);
@@ -690,6 +862,7 @@ export function createGame(container, { onView } = {}) {
       const m = held;
       if (!m) return;
       held = null;
+      scene.attach(m);
       await tween(m.position, 'y', -1.4, 600);
       scene.remove(m);
     },
