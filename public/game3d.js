@@ -5,7 +5,9 @@ import * as THREE from 'three';
 
 const SIZE = 3.6; // 기계 안쪽 가로/세로 (월드 단위)
 const TOP_Y = 3.7; // 집게 대기 높이
-const GRAB_Y = 1.12; // 집게가 내려가는 높이
+const GRAB_R = 0.1; // 잡을 수 있는 범위 (서버 lib/util.js 의 GRAB_RADIUS 와 같게)
+const GRAB_ABOVE = 0.25; // 집게가 인형 윗면보다 이만큼 위까지 내려감
+const GRAB_EMPTY_Y = 0.65; // 아래에 인형이 없을 때 내려가는 높이
 const HOLD_OFFSET = 1.05; // 집게에 매달린 인형의 아래쪽 위치
 const RAIL_Y = 4.15;
 const CHUTE = { x: 0.1, z: 0.85 };
@@ -32,7 +34,7 @@ const STACK_Y = 0.38; // 다른 인형 위에 얹힌 인형의 바닥 높이
 const DROP_FROM_Y = 4.0; // 새 인형이 떨어지기 시작하는 높이
 
 // 자세별 기울기 [x, z]. 작은 흔들림(j)은 uid 로 정해서 매번 같게
-function poseRotation(item) {
+export function poseRotation(item) {
   const j = ((((item.uid * 9301 + 49297) % 233280) / 233280) - 0.5) * 0.16;
   switch (item.pose) {
     case 'lean': return [-0.42 + j, j];
@@ -88,6 +90,7 @@ function makePlush(prize) {
   // 몸통, 팔, 발
   const body = mesh(sphere(0.27), fur, 0, 0.27, 0);
   body.scale.set(1, 0.95, 0.9);
+  body.userData.core = true; // 몸통 중심 계산용
   g.add(body);
   for (const s of [-1, 1]) {
     g.add(mesh(sphere(0.085), kind === 'panda' ? black : fur, s * 0.25, 0.3, 0.06));
@@ -96,6 +99,7 @@ function makePlush(prize) {
   // 머리
   const head = new THREE.Group();
   head.position.set(0, 0.64, 0.02);
+  head.userData.core = true;
   g.add(head);
   head.add(mesh(sphere(0.23), fur));
 
@@ -176,6 +180,44 @@ function makePlush(prize) {
   });
   g.userData.id = prize.id;
   return g;
+}
+
+/**
+ * 자세를 적용했을 때 몸통 한가운데가 기준점(서버 좌표)에 오도록 안쪽 모델을 옮길 거리(ox, oz)와
+ * 바닥에 딱 닿는 높이(y) 계산. 눕힌 인형도 보이는 몸통 위치 = 판정 위치가 됨
+ */
+export function fitPose(m, item, rx, rz) {
+  const box = new THREE.Box3();
+  const { inner } = m.userData;
+  const saved = [m.position.clone(), m.rotation.clone(), inner.rotation.clone(), inner.position.clone()];
+  m.position.set(0, 0, 0);
+  m.rotation.set(0, 0, 0);
+  inner.rotation.set(rx, 0, rz);
+  inner.position.set(0, 0, 0);
+  m.updateMatrixWorld(true);
+  // 몸통과 머리 가운데 = 보이는 인형의 중심 (회전해도 변하지 않음)
+  const center = new THREE.Vector3();
+  const cores = inner.children.filter((c) => c.userData.core);
+  for (const c of cores) center.add(c.getWorldPosition(new THREE.Vector3()));
+  center.divideScalar(cores.length || 1);
+  const ox = -center.x;
+  const oz = -center.z;
+  box.setFromObject(m);
+  const y = (item.layer ? STACK_Y : 0) - box.min.y;
+  m.position.copy(saved[0]);
+  m.rotation.copy(saved[1]);
+  inner.rotation.copy(saved[2]);
+  inner.position.copy(saved[3]);
+  return { ox, oz, y };
+}
+
+/** 인형 모델(안쪽)과 위치·방향(바깥)을 묶은 그룹 */
+export function buildMesh(item) {
+  const outer = new THREE.Group();
+  const inner = makePlush(item);
+  outer.add(inner);
+  outer.userData = { uid: item.uid, id: item.id, inner };
+  return outer;
 }
 
 // ───────── 간판 ─────────
@@ -420,8 +462,18 @@ export function createGame(container, { onView } = {}) {
       clawG.updateMatrixWorld();
       clawG.localToWorld(holdPoint.set(0, -HOLD_OFFSET, 0));
       held.position.copy(holdPoint);
+      held.position.y = Math.max(0, held.position.y);
       held.rotation.x = -swing.z;
       held.rotation.z = swing.x;
+    }
+    // 조준 표시: 잡을 수 있는 범위에 인형이 있으면 핑크 + 인형이 은은하게 빛남
+    const aim = locked ? null : targetUnderClaw();
+    if (aim !== aimed) {
+      setGlow(aimed, false);
+      setGlow(aim, true);
+      aimed = aim;
+      ring.material.color.set(aim ? '#ff6fae' : '#5ce1c6');
+      ring.scale.setScalar(aim ? 1.2 : 1);
     }
     ring.visible = !locked;
     ring.position.set(cx, 0.012, cz);
@@ -478,39 +530,18 @@ export function createGame(container, { onView } = {}) {
   el.addEventListener('pointercancel', endDrag);
   el.style.cursor = 'grab';
 
-  // 인형 = 바깥 그룹(위치, 방향) + 안쪽 인형 모델(자세 기울기)
-  function buildMesh(item) {
-    const outer = new THREE.Group();
-    const inner = makePlush(item);
-    outer.add(inner);
-    outer.userData = { uid: item.uid, id: item.id, inner };
-    return outer;
-  }
   const box = new THREE.Box3();
-  /** 자세를 적용했을 때 바닥에 딱 닿는 높이 계산 */
-  function restingY(m, item, rx, rz) {
-    const { inner } = m.userData;
-    const saved = [m.position.clone(), m.rotation.clone(), inner.rotation.clone()];
-    m.position.set(0, 0, 0);
-    m.rotation.set(0, item.yaw, 0);
-    inner.rotation.set(rx, 0, rz);
-    m.updateMatrixWorld(true);
-    box.setFromObject(m);
-    const y = (item.layer ? STACK_Y : 0) - box.min.y;
-    m.position.copy(saved[0]);
-    m.rotation.copy(saved[1]);
-    inner.rotation.copy(saved[2]);
-    return y;
-  }
   /** 인형을 서버가 정한 자리·자세로 (animate 면 굴러가듯 이동) */
   function placeMesh(m, item, animate) {
     const [rx, rz] = poseRotation(item);
-    const y = restingY(m, item, rx, rz);
+    const { ox, oz, y } = fitPose(m, item, rx, rz);
     const { inner } = m.userData;
+    m.userData.layer = item.layer;
     if (!animate) {
       m.position.set(wx(item.x), y, wz(item.z));
       m.rotation.set(0, item.yaw, 0);
       inner.rotation.set(rx, 0, rz);
+      inner.position.set(ox, 0, oz);
       return Promise.resolve();
     }
     const ms = 450;
@@ -518,8 +549,29 @@ export function createGame(container, { onView } = {}) {
     return Promise.all([
       tween(m.position, 'x', wx(item.x), ms), tween(m.position, 'y', y, ms), tween(m.position, 'z', wz(item.z), ms),
       tween(m.rotation, 'y', item.yaw, ms), tween(inner.rotation, 'x', rx, ms), tween(inner.rotation, 'z', rz, ms),
+      tween(inner.position, 'x', ox, ms), tween(inner.position, 'z', oz, ms),
     ]);
   }
+
+  /** 집게 바로 아래(잡을 수 있는 범위)의 인형. 위에 얹힌 인형 우선 (서버 판정과 같은 규칙) */
+  function targetUnderClaw() {
+    let best = null, bestScore = Infinity;
+    for (const m of meshes.values()) {
+      if (!m.visible) continue;
+      const d = Math.hypot((m.position.x - wx(claw.x)) / SIZE, (m.position.z - wz(claw.z)) / SIZE);
+      if (d > GRAB_R) continue;
+      const score = d - (m.userData.layer || 0) * 0.05;
+      if (score < bestScore) { bestScore = score; best = m; }
+    }
+    return best;
+  }
+  let aimed = null;
+  function setGlow(m, on) {
+    m?.userData.inner.traverse((o) => {
+      if (o.isMesh && o.material.emissive) o.material.emissive.setHex(on ? 0x3a2030 : 0x000000);
+    });
+  }
+
   /** 새 인형이 위에서 떨어져 자리에 놓임 */
   async function dropIn(m, item, delay) {
     placeMesh(m, item, false);
@@ -582,7 +634,16 @@ export function createGame(container, { onView } = {}) {
       viewChanged();
       return isSide();
     },
-    lower: () => tween(claw, 'y', GRAB_Y, LOWER_MS),
+    /** 집게 아래 인형의 윗면 높이까지 내려감 (화면 연출, 판정은 서버) */
+    lower() {
+      const t = targetUnderClaw();
+      let y = GRAB_EMPTY_Y;
+      if (t) {
+        t.updateMatrixWorld(true);
+        y = Math.max(GRAB_EMPTY_Y, box.setFromObject(t).max.y + GRAB_ABOVE);
+      }
+      return tween(claw, 'y', y, LOWER_MS);
+    },
     raise() {
       kick(0.5);
       return tween(claw, 'y', TOP_Y, RAISE_MS);
@@ -597,7 +658,10 @@ export function createGame(container, { onView } = {}) {
       const m = meshes.get(uid);
       if (!m) return false;
       meshes.delete(uid);
+      setGlow(m, false);
+      if (aimed === m) aimed = null;
       m.userData.inner.rotation.set(0, 0, 0);
+      m.userData.inner.position.set(0, 0, 0);
       held = m;
       return true;
     },
