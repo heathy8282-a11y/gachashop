@@ -58,8 +58,23 @@ async function ensureSession() {
 async function refresh() {
   const me = await api.call('/me');
   state.me = me;
-  if (!game.busy) g3?.setLayout(me.layout);
+  if (!game.busy) showLayout(me.layout);
   render();
+}
+
+// 기계 안 인형 표시. 전에 못 본 새 인형(12시간 뒤 충전된 인형)은 위에서 떨어지며 등장
+let firstLayout = true;
+const seenKey = () => 'gs_seen_' + (api.token || '').slice(0, 8);
+function showLayout(items) {
+  let shouldDrop = () => true;
+  if (firstLayout) {
+    firstLayout = false;
+    const raw = localStorage.getItem(seenKey());
+    const seen = raw ? new Set(JSON.parse(raw)) : null;
+    shouldDrop = (it) => Boolean(seen) && !seen.has(it.uid); // 처음 방문이면 연출 없이
+  }
+  g3?.setLayout(items, shouldDrop);
+  localStorage.setItem(seenKey(), JSON.stringify(items.map((i) => i.uid)));
 }
 
 function render() {
@@ -119,6 +134,7 @@ $('#restore-btn').onclick = async () => {
   try {
     const r = await api.call('/session', { method: 'POST', body: { code } });
     api.setToken(r.token);
+    firstLayout = true;
     state.selected.clear();
     await refresh();
     toast('계정을 불러왔어요');
@@ -258,6 +274,10 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function drop() {
   if (game.busy || !state.me || !g3) return;
+  if (!state.me.layout?.length) {
+    toast('인형이 다시 채워질 때까지 기다려 주세요');
+    return;
+  }
   if (state.me.credits < 1) {
     toast('코인이 부족해요. 광고를 보거나 충전해주세요!');
     goto('charge');
@@ -281,16 +301,18 @@ async function drop() {
     return finish();
   }
   state.me.credits = r.credits;
+  state.me.layout = r.layout;
+  state.me.nextRefillAt = r.nextRefillAt;
   $('#credits').textContent = r.credits;
 
-  if (r.slot !== null && r.slot !== undefined) g3.take(r.slot);
+  if (r.uid !== null && r.uid !== undefined) g3.take(r.uid);
   await g3.raise();
 
   if (g3.holding() && !r.win) {
     // 흔들리다 놓침
     await wait(150);
-    await g3.slip(r.slot);
-    g3.setLayout(r.layout);
+    await g3.slip(r.layout);
+    showLayout(r.layout);
     toast(['아깝다! 😢', '거의 다 왔는데…', '살짝 미끄러졌어요!'][Math.floor(Math.random() * 3)]);
     await g3.open();
     return finish();
@@ -301,14 +323,14 @@ async function drop() {
   if (r.win) {
     await g3.dropHeld();
     g3.burst();
-    g3.setLayout(r.layout);
+    showLayout(r.layout);
     $('#win-emoji').textContent = r.prize.emoji;
     $('#win-name').textContent = r.prize.name;
     $('#win-modal').showModal();
     refresh();
   } else {
     toast('빈 집게… 인형 정중앙을 노려보세요!');
-    g3.setLayout(r.layout);
+    showLayout(r.layout);
   }
   return finish();
 }
@@ -400,6 +422,27 @@ document.addEventListener('keyup', (e) => {
   if (dir[k] === v) dir[k] = 0;
   applyDir();
 });
+
+// 다음 인형 충전까지 남은 시간 (시간이 되면 새 인형을 받아와 위에서 떨어뜨림)
+let lastRefillTry = 0;
+setInterval(() => {
+  const el = $('#refill');
+  const at = state.me?.nextRefillAt;
+  if (!at) return void (el.hidden = true);
+  const left = at - Date.now();
+  if (left <= 0) {
+    el.hidden = true;
+    if (!game.busy && Date.now() - lastRefillTry > 10000) {
+      lastRefillTry = Date.now();
+      refresh().catch(() => {});
+    }
+    return;
+  }
+  const s = Math.ceil(left / 1000);
+  const pad = (n) => String(n).padStart(2, '0');
+  el.textContent = `🧸 다음 인형 충전까지 ${pad(Math.floor(s / 3600))}:${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}`;
+  el.hidden = false;
+}, 1000);
 
 // ───────── 시작 ─────────
 (async () => {

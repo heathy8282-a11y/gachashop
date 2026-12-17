@@ -1,8 +1,7 @@
 // 3D 인형뽑기 기계 (Three.js). 판정은 서버가 하고, 이 파일은 화면과 연출만 담당합니다.
 import * as THREE from 'three';
 
-// 서버 lib/util.js 의 SLOTS 와 같아야 해요 (x: 왼→오, z: 뒤→앞, 0~1)
-export const SLOTS = [0.2, 0.45, 0.7].flatMap((z) => [0.4, 0.62, 0.84].map((x) => ({ x, z })));
+// 인형 위치(x, z: 0~1)와 자세는 서버가 정해서 보내줘요 (lib/util.js 의 getLayout)
 
 const SIZE = 3.6; // 기계 안쪽 가로/세로 (월드 단위)
 const TOP_Y = 3.7; // 집게 대기 높이
@@ -29,13 +28,36 @@ const LOOK = new THREE.Vector3(0, 2.15, 0);
 const wx = (fx) => (fx - 0.5) * SIZE;
 const wz = (fz) => (fz - 0.5) * SIZE;
 
+const STACK_Y = 0.38; // 다른 인형 위에 얹힌 인형의 바닥 높이
+const DROP_FROM_Y = 4.0; // 새 인형이 떨어지기 시작하는 높이
+
+// 자세별 기울기 [x, z]. 작은 흔들림(j)은 uid 로 정해서 매번 같게
+function poseRotation(item) {
+  const j = ((((item.uid * 9301 + 49297) % 233280) / 233280) - 0.5) * 0.16;
+  switch (item.pose) {
+    case 'lean': return [-0.42 + j, j];
+    case 'back': return [-1.45, j * 2];
+    case 'face': return [1.4, j * 2];
+    case 'side': return [j, (item.uid % 2 ? 1 : -1) * 1.42];
+    default: return [j * 0.5, j * 0.5]; // sit
+  }
+}
+
+const bounce = (k) => {
+  const n = 7.5625, d = 2.75;
+  if (k < 1 / d) return n * k * k;
+  if (k < 2 / d) return n * (k -= 1.5 / d) * k + 0.75;
+  if (k < 2.5 / d) return n * (k -= 2.25 / d) * k + 0.9375;
+  return n * (k -= 2.625 / d) * k + 0.984375;
+};
+
 const ease = (k) => (k < 0.5 ? 2 * k * k : 1 - (-2 * k + 2) ** 2 / 2);
-function tween(obj, key, to, ms) {
+function tween(obj, key, to, ms, easing = ease) {
   return new Promise((done) => {
     const from = obj[key], t0 = performance.now();
     const step = (t) => {
       const k = Math.min(1, (t - t0) / ms);
-      obj[key] = from + (to - from) * ease(k);
+      obj[key] = from + (to - from) * easing(k);
       k < 1 ? requestAnimationFrame(step) : done();
     };
     requestAnimationFrame(step);
@@ -300,7 +322,7 @@ export function createGame(container, { onView } = {}) {
 
   // 상태
   const claw = { x: START.x, z: START.z, y: TOP_Y, open: 1 };
-  const slotMeshes = [];
+  const meshes = new Map(); // uid → 인형(바깥 그룹: 위치·방향, 안쪽: 자세)
   const particles = [];
   let held = null;
   let locked = false;
@@ -456,24 +478,93 @@ export function createGame(container, { onView } = {}) {
   el.addEventListener('pointercancel', endDrag);
   el.style.cursor = 'grab';
 
+  // 인형 = 바깥 그룹(위치, 방향) + 안쪽 인형 모델(자세 기울기)
+  function buildMesh(item) {
+    const outer = new THREE.Group();
+    const inner = makePlush(item);
+    outer.add(inner);
+    outer.userData = { uid: item.uid, id: item.id, inner };
+    return outer;
+  }
+  const box = new THREE.Box3();
+  /** 자세를 적용했을 때 바닥에 딱 닿는 높이 계산 */
+  function restingY(m, item, rx, rz) {
+    const { inner } = m.userData;
+    const saved = [m.position.clone(), m.rotation.clone(), inner.rotation.clone()];
+    m.position.set(0, 0, 0);
+    m.rotation.set(0, item.yaw, 0);
+    inner.rotation.set(rx, 0, rz);
+    m.updateMatrixWorld(true);
+    box.setFromObject(m);
+    const y = (item.layer ? STACK_Y : 0) - box.min.y;
+    m.position.copy(saved[0]);
+    m.rotation.copy(saved[1]);
+    inner.rotation.copy(saved[2]);
+    return y;
+  }
+  /** 인형을 서버가 정한 자리·자세로 (animate 면 굴러가듯 이동) */
+  function placeMesh(m, item, animate) {
+    const [rx, rz] = poseRotation(item);
+    const y = restingY(m, item, rx, rz);
+    const { inner } = m.userData;
+    if (!animate) {
+      m.position.set(wx(item.x), y, wz(item.z));
+      m.rotation.set(0, item.yaw, 0);
+      inner.rotation.set(rx, 0, rz);
+      return Promise.resolve();
+    }
+    const ms = 450;
+    m.rotation.x = m.rotation.z = 0;
+    return Promise.all([
+      tween(m.position, 'x', wx(item.x), ms), tween(m.position, 'y', y, ms), tween(m.position, 'z', wz(item.z), ms),
+      tween(m.rotation, 'y', item.yaw, ms), tween(inner.rotation, 'x', rx, ms), tween(inner.rotation, 'z', rz, ms),
+    ]);
+  }
+  /** 새 인형이 위에서 떨어져 자리에 놓임 */
+  async function dropIn(m, item, delay) {
+    placeMesh(m, item, false);
+    const restY = m.position.y;
+    m.visible = false;
+    m.position.y = DROP_FROM_Y;
+    m.rotation.y = item.yaw + 2.5;
+    await new Promise((r) => setTimeout(r, delay));
+    m.visible = true;
+    await Promise.all([tween(m.position, 'y', restY, 1100, bounce), tween(m.rotation, 'y', item.yaw, 1100)]);
+  }
+
   const moveTo = (x, z, ms) => Promise.all([tween(claw, 'x', x, ms), tween(claw, 'z', z, ms)]);
 
   return {
-    /** 서버가 준 layout(슬롯별 인형 또는 null)으로 기계 안 인형을 맞춤 */
-    setLayout(layout = []) {
-      SLOTS.forEach((s, i) => {
-        const want = layout[i];
-        const cur = slotMeshes[i];
-        if (cur && want && cur.userData.id === want.id) return;
-        if (cur) scene.remove(cur);
-        slotMeshes[i] = null;
-        if (!want) return;
-        const m = makePlush(want);
-        m.position.set(wx(s.x), 0, wz(s.z));
-        m.rotation.y = (((i * 37) % 7) - 3) * 0.12;
+    /**
+     * 서버가 준 인형 목록으로 기계 안을 맞춤.
+     * shouldDrop(item) 이 true 인 새 인형은 위에서 떨어지는 연출로 등장
+     */
+    setLayout(items = [], shouldDrop = () => false) {
+      const keep = new Set(items.map((i) => i.uid));
+      for (const [uid, m] of meshes) {
+        if (!keep.has(uid)) {
+          scene.remove(m);
+          meshes.delete(uid);
+        }
+      }
+      let drops = 0;
+      for (const it of items) {
+        const key = [it.id, it.x, it.z, it.yaw, it.pose, it.layer].join('|');
+        let m = meshes.get(it.uid);
+        if (m && m.userData.key === key) continue;
+        if (m && m.userData.id === it.id) {
+          m.userData.key = key;
+          placeMesh(m, it, true);
+          continue;
+        }
+        if (m) scene.remove(m);
+        m = buildMesh(it);
+        m.userData.key = key;
+        meshes.set(it.uid, m);
         scene.add(m);
-        slotMeshes[i] = m;
-      });
+        if (shouldDrop(it)) dropIn(m, it, drops++ * 350);
+        else placeMesh(m, it, false);
+      }
     },
     setInput(sx, sy) {
       input.sx = sx;
@@ -501,28 +592,30 @@ export function createGame(container, { onView } = {}) {
       return tween(claw, 'open', 0, 350);
     },
     open: () => tween(claw, 'open', 1, 250),
-    /** 슬롯의 인형을 집게에 매달기 */
-    take(i) {
-      const m = slotMeshes[i];
+    /** 인형을 집게에 매달기 (똑바로 선 자세로) */
+    take(uid) {
+      const m = meshes.get(uid);
       if (!m) return false;
-      slotMeshes[i] = null;
+      meshes.delete(uid);
+      m.userData.inner.rotation.set(0, 0, 0);
       held = m;
       return true;
     },
-    /** 집게에서 미끄러져 원래 자리로 */
-    async slip(i) {
+    /** 집게에서 미끄러져 떨어진 뒤, 서버가 정한 새 자리·자세로 굴러감 */
+    async slip(items) {
       const m = held;
       if (!m) return;
       held = null;
       m.rotation.x = m.rotation.z = 0;
-      await tween(m.position, 'y', 0, 450);
-      const s = SLOTS[i];
-      if (s && !slotMeshes[i]) {
-        await Promise.all([tween(m.position, 'x', wx(s.x), 250), tween(m.position, 'z', wz(s.z), 250)]);
-        slotMeshes[i] = m;
-      } else {
+      await tween(m.position, 'y', 0.05, 450);
+      const it = items.find((i) => i.uid === m.userData.uid);
+      if (!it) {
         scene.remove(m);
+        return;
       }
+      m.userData.key = [it.id, it.x, it.z, it.yaw, it.pose, it.layer].join('|');
+      meshes.set(it.uid, m);
+      await placeMesh(m, it, true);
     },
     toChute() {
       const d = Math.hypot(claw.x - CHUTE.x, claw.z - CHUTE.z);

@@ -1,11 +1,11 @@
-import { json, err, getUser, activePrizes, getLayout, describeLayout, AD, FREE, kstDayStart } from '../../lib/util.js';
+import { json, err, getUser, activePrizes, getLayout, describeLayout, nextRefillAt, AD, FREE, kstDayStart } from '../../lib/util.js';
 
 // GET /api/me → 코인, 기계 상태, 보관함, 배송 내역
 export async function onRequestGet({ request, env }) {
   const user = await getUser(request, env);
   if (!user) return err('로그인이 필요해요', 401);
   const prizes = await activePrizes(env);
-  const layout = await getLayout(env, user.id, prizes);
+  const machine = await getLayout(env, user.id, prizes);
   const [wins, ships, ads, free] = await Promise.all([
     env.DB.prepare(
       `SELECT w.id, w.status, w.created_at, p.name, p.emoji, p.color
@@ -22,7 +22,8 @@ export async function onRequestGet({ request, env }) {
   return json({
     credits: user.credits,
     code: user.id,
-    layout: describeLayout(layout, prizes),
+    layout: describeLayout(machine, prizes),
+    nextRefillAt: nextRefillAt(machine),
     wins: wins.results,
     shipments: ships.results,
     adsLeft: Math.max(0, AD.dailyLimit - ads.n),
